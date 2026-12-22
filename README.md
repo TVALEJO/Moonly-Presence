@@ -9,6 +9,7 @@ App de escritorio para Windows que personaliza tu estado de Discord (Rich Presen
 - Varios perfiles, guardados en tu equipo
 - Reconexión automática e inicio con Windows
 - Se actualiza sola
+- Al cerrar la ventana sigue en la bandeja; para salir, clic derecho en su icono y **Salir**
 - Escrita en Rust, en un único ejecutable
 
 ## Uso

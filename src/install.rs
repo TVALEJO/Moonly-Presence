@@ -29,6 +29,8 @@ pub const VERSION: &str = match option_env!("MOONLY_VERSION") {
 };
 /// Arranca en la bandeja y conecta.
 pub const HIDDEN: &str = "--hidden";
+/// Arranca en la bandeja sin conectar.
+pub const TRAY: &str = "--tray";
 /// Arranca con la ventana abierta y conecta.
 pub const CONNECT: &str = "--connect";
 /// Viene de una actualización: espera a que se cierre la versión anterior.
