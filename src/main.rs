@@ -50,8 +50,8 @@ fn main() -> eframe::Result {
         install::clean_previous();
     }
 
-    let hidden = has(install::HIDDEN);
-    let connect = hidden || has(install::CONNECT);
+    let hidden = has(install::HIDDEN) || has(install::TRAY);
+    let connect = has(install::HIDDEN) || has(install::CONNECT);
     let icon =
         eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")).unwrap_or_default();
     let options = eframe::NativeOptions {

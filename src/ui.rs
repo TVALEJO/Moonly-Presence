@@ -166,7 +166,8 @@ impl App {
         let args: &[&str] = match (self.status().wanted(), self.hidden) {
             (true, true) => &[install::HIDDEN],
             (true, false) => &[install::CONNECT],
-            _ => &[],
+            (false, true) => &[install::TRAY],
+            (false, false) => &[],
         };
         match install::apply_update(file, args) {
             Ok(()) => self.quit(),
@@ -191,15 +192,11 @@ impl App {
             }
         }
         if !self.hidden && ctx.input(|input| input.viewport().close_requested()) {
+            // Cerrar la ventana la deja en la bandeja; para salir está el menú del icono.
             self.save();
-            // Con la presencia activa, cerrar la ventana la deja en la bandeja.
-            if self.status().wanted() {
-                self.hidden = true;
-                ctx.send_viewport_cmd(ViewportCommand::CancelClose);
-                ctx.send_viewport_cmd(ViewportCommand::Visible(false));
-            } else {
-                self.quit();
-            }
+            self.hidden = true;
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            ctx.send_viewport_cmd(ViewportCommand::Visible(false));
         }
         if let Some(since) = self.dirty_since {
             match SAVE_DELAY.checked_sub(since.elapsed()) {
