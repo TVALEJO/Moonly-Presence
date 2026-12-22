@@ -1,0 +1,57 @@
+[package]
+name = "moonly-presence"
+version = "0.3.0"
+edition = "2024"
+description = "Estado personalizado para Discord"
+publish = false
+
+[[bin]]
+name = "Moonly-Presence"
+path = "src/main.rs"
+
+[dependencies]
+chrono = { version = "0.4.46", default-features = false, features = ["clock", "std"] }
+eframe = { version = "0.38.1", default-features = false, features = ["default_fonts", "glow"] }
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
+raw-window-handle = "0.6"
+semver = "1.0.28"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+sha2 = "0.11.3"
+tray-icon = { version = "0.28.0", default-features = false }
+ureq = { version = "3.6.0", default-features = false, features = ["native-tls"] }
+windows = { version = "0.101.0", features = [
+  "Win32_Foundation",
+  "Win32_Security",
+  "Win32_Graphics_Dwm",
+  "Win32_System_Com",
+  "Win32_System_Pipes",
+  "Win32_System_Threading",
+  "Win32_UI_Shell",
+  "Win32_UI_WindowsAndMessaging",
+  "Win32_Storage_FileSystem",
+] }
+winreg = "0.56.0"
+
+[dev-dependencies]
+egui_kittest = { version = "0.38.1", default-features = false }
+
+[build-dependencies]
+image = { version = "0.25.10", default-features = false, features = ["png", "ico"] }
+winresource = "0.1"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"
+
+# Como release, pero compila antes: sirve para probar actualizaciones.
+[profile.rapido]
+inherits = "release"
+lto = false
+codegen-units = 16
+opt-level = 1
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
