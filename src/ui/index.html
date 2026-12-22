@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' https: http:">
+<title>Moonly Presence</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<form id="form" autocomplete="off" novalidate>
+  <header class="profiles">
+    <label for="profile">Perfil</label>
+    <select id="profile"></select>
+    <button type="button" id="new">Nuevo</button>
+    <button type="button" id="rename">Renombrar</button>
+    <button type="button" id="remove">Eliminar</button>
+  </header>
+
+  <section>
+    <h2>Aplicación</h2>
+    <div class="field">
+      <label for="clientId">ID de aplicación</label>
+      <input id="clientId" name="clientId" inputmode="numeric" spellcheck="false">
+      <p class="hint">Es el «Application ID» de tu app en el <button type="button" class="link" id="portal">portal de Discord</button>.</p>
+    </div>
+  </section>
+
+  <section>
+    <h2>Actividad</h2>
+    <div class="row">
+      <div class="field"><label for="type">Tipo</label>
+        <select id="type" name="type">
+          <option value="playing">Jugando</option><option value="listening">Escuchando</option>
+          <option value="watching">Viendo</option><option value="competing">Compitiendo</option>
+        </select></div>
+      <div class="field"><label for="display">Texto junto a tu nombre</label>
+        <select id="display" name="display">
+          <option value="name">Nombre</option><option value="details">Detalles</option><option value="state">Estado</option>
+        </select></div>
+    </div>
+    <div class="field"><label for="name">Nombre</label><input id="name" name="name" maxlength="128"></div>
+    <div class="row">
+      <div class="field"><label for="details">Detalles</label><input id="details" name="details" maxlength="128"></div>
+      <div class="field"><label for="detailsUrl">Enlace de detalles</label><input id="detailsUrl" name="detailsUrl" type="url"></div>
+    </div>
+    <div class="row">
+      <div class="field"><label for="state">Estado</label><input id="state" name="state" maxlength="128"></div>
+      <div class="field"><label for="stateUrl">Enlace de estado</label><input id="stateUrl" name="stateUrl" type="url"></div>
+    </div>
+    <div class="row">
+      <div class="field"><label for="partySize">Personas en el grupo</label><input id="partySize" name="partySize" type="number" min="0"></div>
+      <div class="field"><label for="partyMax">Máximo del grupo</label><input id="partyMax" name="partyMax" type="number" min="0"></div>
+    </div>
+  </section>
+
+  <section>
+    <h2>Tiempo</h2>
+    <div class="field"><label for="timeMode">Contar desde</label>
+      <select id="timeMode" name="timeMode">
+        <option value="connection">La última conexión</option>
+        <option value="update">La última actualización</option>
+        <option value="app">Que abrí Moonly Presence</option>
+        <option value="clock">Medianoche (muestra tu hora local)</option>
+        <option value="custom">Fechas personalizadas</option>
+        <option value="none">No mostrar tiempo</option>
+      </select></div>
+    <div class="row" id="customTime">
+      <div class="field"><label for="timeStart">Inicio</label><input id="timeStart" name="timeStart" type="datetime-local" step="1"></div>
+      <div class="field"><label for="timeEnd">Final</label><input id="timeEnd" name="timeEnd" type="datetime-local" step="1"></div>
+    </div>
+  </section>
+
+  <section>
+    <h2>Imágenes</h2>
+    <p class="hint">Usa el enlace de una imagen o el nombre de un recurso subido a tu app de Discord.</p>
+    <div class="row">
+      <fieldset><legend>Grande</legend>
+        <div class="field"><label for="largeImage">Imagen</label><input id="largeImage" name="largeImage" spellcheck="false"></div>
+        <div class="field"><label for="largeText">Texto</label><input id="largeText" name="largeText" maxlength="128"></div>
+        <div class="field"><label for="largeUrl">Enlace</label><input id="largeUrl" name="largeUrl" type="url"></div>
+      </fieldset>
+      <fieldset><legend>Pequeña</legend>
+        <div class="field"><label for="smallImage">Imagen</label><input id="smallImage" name="smallImage" spellcheck="false"></div>
+        <div class="field"><label for="smallText">Texto</label><input id="smallText" name="smallText" maxlength="128"></div>
+        <div class="field"><label for="smallUrl">Enlace</label><input id="smallUrl" name="smallUrl" type="url"></div>
+      </fieldset>
+    </div>
+  </section>
+
+  <section>
+    <h2>Botones</h2>
+    <div class="row">
+      <fieldset><legend>Primero</legend>
+        <div class="field"><label for="button1Label">Texto</label><input id="button1Label" name="button1Label" maxlength="32"></div>
+        <div class="field"><label for="button1Url">Enlace</label><input id="button1Url" name="button1Url" type="url"></div>
+      </fieldset>
+      <fieldset><legend>Segundo</legend>
+        <div class="field"><label for="button2Label">Texto</label><input id="button2Label" name="button2Label" maxlength="32"></div>
+        <div class="field"><label for="button2Url">Enlace</label><input id="button2Url" name="button2Url" type="url"></div>
+      </fieldset>
+    </div>
+  </section>
+</form>
+
+<aside>
+  <h2>Vista previa</h2>
+  <div class="card">
+    <p id="pType"></p>
+    <div class="cardBody">
+      <div class="art" id="pArt"><span id="pLargeKey"></span><img id="pLarge" alt=""><img id="pSmall" alt=""><span id="pSmallKey"></span></div>
+      <div class="lines">
+        <strong id="pName"></strong><span id="pDetails"></span><span id="pState"></span><span id="pTime"></span>
+      </div>
+    </div>
+    <div id="pButtons"></div>
+  </div>
+  <p class="hint">Aproximada: Discord puede mostrarla algo distinta.</p>
+
+  <div class="connection">
+    <p id="status" role="status" data-state="off"></p>
+    <p id="message" role="alert"></p>
+    <button type="button" id="main" class="primary"></button>
+    <button type="button" id="disconnect">Desconectar</button>
+    <label class="check" id="autoStartRow" hidden><input type="checkbox" id="autoStart"> Iniciar con Windows y conectar</label>
+  </div>
+</aside>
+
+<dialog id="dialog">
+  <form method="dialog" id="dialogForm">
+    <label for="profileName" id="dialogTitle"></label>
+    <input id="profileName" maxlength="40" required>
+    <div class="actions"><button type="button" id="cancel">Cancelar</button><button class="primary" id="accept"></button></div>
+  </form>
+</dialog>
+<script src="app.js"></script>
+</body>
+</html>
