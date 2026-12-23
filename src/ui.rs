@@ -4,6 +4,7 @@ use crate::cloak::Cloak;
 use crate::images::{Images, Preview};
 use crate::model::{Display, Form, Kind, Profiles, TimeMode};
 use crate::service::{Link, Service, Status};
+use crate::settings::Settings;
 use crate::updater::{self, Update, Updater};
 use crate::{install, store, theme};
 use eframe::egui::{
@@ -34,6 +35,10 @@ enum Dialog {
 pub struct App {
     folder: PathBuf,
     data: Profiles,
+    settings: Settings,
+    settings_open: bool,
+    /// Último formulario enviado a Discord.
+    sent: Option<Form>,
     errors: Errors,
     /// Primer campo incorrecto, para llevar allí el cursor.
     focus: Option<Field>,
@@ -58,6 +63,7 @@ pub struct App {
 
 pub struct Start {
     pub folder: PathBuf,
+    pub settings: Settings,
     pub hidden: bool,
     /// Presente si arranca oculta.
     pub cloak: Option<Cloak>,
@@ -79,6 +85,9 @@ impl App {
         let mut app = Self {
             data: store::load(&folder),
             folder,
+            settings: start.settings,
+            settings_open: false,
+            sent: None,
             errors: Errors::new(),
             focus: None,
             dialog: None,
@@ -137,7 +146,8 @@ impl App {
             .unwrap_or_default();
         self.focus = self.errors.keys().next().copied();
         if let (true, Some(service)) = (self.errors.is_empty(), &self.service) {
-            let form = self.data.form().clone();
+            let form = self.settings.outgoing(self.data.form());
+            self.sent = Some(self.data.form().clone());
             if matches!(service.status().link, Link::On { .. }) {
                 service.update(form)
             } else {
@@ -192,7 +202,9 @@ impl App {
             }
         }
         if !self.hidden && ctx.input(|input| input.viewport().close_requested()) {
-            // Cerrar la ventana la deja en la bandeja; para salir está el menú del icono.
+            if !self.settings.close_to_tray {
+                self.quit();
+            }
             self.save();
             self.hidden = true;
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
@@ -206,6 +218,7 @@ impl App {
         }
         // En la bandeja se actualiza sola, sin molestar a nadie.
         if self.hidden
+            && self.settings.auto_update
             && self.update_error.is_none()
             && let Update::Ready { version, file } = self.updater.state()
             && updater::first_attempt(&version)
@@ -217,6 +230,13 @@ impl App {
     pub fn show(&mut self, ui: &mut Ui) {
         self.painted = true;
         let status = self.status();
+        Panel::bottom("conexion")
+            .frame(
+                Frame::new()
+                    .fill(theme::PANEL)
+                    .inner_margin(Margin::symmetric(26, 12)),
+            )
+            .show(ui, |ui| self.connection_bar(ui, &status));
         Panel::right("lateral")
             .exact_size(330.0)
             .resizable(false)
@@ -236,12 +256,30 @@ impl App {
         CentralPanel::default()
             .frame(Frame::new().fill(theme::BACKGROUND))
             .show(ui, |ui| {
+                if self.settings_open {
+                    ScrollArea::vertical()
+                        .id_salt("ajustes")
+                        .auto_shrink(false)
+                        .show(ui, |ui| {
+                            Frame::new()
+                                .inner_margin(Margin::symmetric(26, 18))
+                                .show(ui, |ui| self.settings_page(ui));
+                        });
+                    return;
+                }
                 ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
                     Frame::new()
                         .inner_margin(Margin::symmetric(26, 18))
                         .show(ui, |ui| {
                             let before = self.data.form().clone();
-                            form(ui, self.data.form_mut(), &self.errors, &mut self.focus);
+                            let fixed_kind = self.settings.top_priority;
+                            form(
+                                ui,
+                                self.data.form_mut(),
+                                &self.errors,
+                                &mut self.focus,
+                                fixed_kind,
+                            );
                             if *self.data.form() != before {
                                 self.dirty_since = Some(Instant::now());
                                 // Los avisos se revisan mientras se corrige, sin añadir otros nuevos.
@@ -266,8 +304,15 @@ impl App {
 
     fn profile_bar(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
+            if self.settings_open {
+                if ui.button("Volver").clicked() {
+                    self.settings_open = false;
+                }
+                ui.label(RichText::new("Ajustes").font(theme::bold(16.0)));
+                return;
+            }
             let label = ui.label("Perfil");
-            let buttons = 300.0;
+            let buttons = 390.0;
             let mut selected = self.data.current.clone();
             ComboBox::from_id_salt("perfil")
                 .width((ui.available_width() - buttons).max(120.0))
@@ -295,6 +340,9 @@ impl App {
                 .clicked()
             {
                 self.open_dialog(Dialog::Remove);
+            }
+            if ui.button("Ajustes").clicked() {
+                self.settings_open = true;
             }
         });
     }
@@ -380,64 +428,122 @@ impl App {
         ui.add_space(4.0);
         self.card(ui, status);
         ui.label(muted("Aproximada: Discord puede mostrarla algo distinta."));
+        ui.with_layout(Layout::bottom_up(Align::Min), |ui| self.version(ui));
+    }
 
-        ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
-            self.version(ui);
-            if self.installed
-                && ui
-                    .checkbox(&mut self.auto_start, "Iniciar con Windows y conectar")
-                    .changed()
-            {
-                let _ = install::set_auto_start(self.auto_start);
-                self.auto_start = install::auto_start();
-            }
-            let width = vec2(ui.available_width(), 36.0);
-            if status.wanted()
-                && ui.add_sized(width, Button::new("Desconectar")).clicked()
-                && let Some(service) = &self.service
-            {
-                service.disconnect();
-            }
-            let text = if matches!(status.link, Link::On { .. }) {
-                "Actualizar presencia"
-            } else {
-                "Conectar"
+    /// Estado y botones, siempre a la vista en la parte inferior.
+    fn connection_bar(&mut self, ui: &mut Ui, status: &Status) {
+        let (color, text) = match &status.link {
+            Link::Off => (theme::MUTED, "Desconectado".to_owned()),
+            Link::Connecting => (theme::WAIT, "Conectando…".to_owned()),
+            Link::Retrying => (
+                theme::WAIT,
+                "Sin conexión. Reintento cada 10 segundos.".to_owned(),
+            ),
+            Link::On { user, .. } => (theme::OK, format!("Conectado como {user}")),
+        };
+        let connected = matches!(status.link, Link::On { .. });
+        // Altura fija: si ocupara todo el espacio libre, el panel crecería sin parar.
+        let row = vec2(ui.available_width(), ui.spacing().interact_size.y);
+        ui.allocate_ui_with_layout(row, Layout::right_to_left(Align::Center), |ui| {
+            // Se resalta la acción que toca en cada momento.
+            let button = |text, main| {
+                if main {
+                    primary(text)
+                } else {
+                    Button::new(text)
+                }
             };
-            let enabled = status.link != Link::Connecting;
             if ui
-                .add_enabled_ui(enabled, |ui| ui.add_sized(width, primary(text)))
-                .inner
+                .add_enabled(connected, button("Actualizar presencia", connected))
                 .clicked()
             {
                 self.save();
                 self.connect();
             }
-            for error in [
-                status.error.as_deref(),
-                self.save_failed
-                    .then_some("No se pudieron guardar los perfiles en el disco."),
-                self.update_error.as_deref(),
-            ]
-            .into_iter()
-            .flatten()
+            if ui
+                .add_enabled(status.wanted(), Button::new("Desconectar"))
+                .clicked()
+                && let Some(service) = &self.service
             {
-                ui.label(RichText::new(error).small().color(theme::ERROR));
+                service.disconnect();
             }
-            let (color, text) = match &status.link {
-                Link::Off => (theme::MUTED, "Desconectado".to_owned()),
-                Link::Connecting => (theme::WAIT, "Conectando…".to_owned()),
-                Link::Retrying => (
-                    theme::WAIT,
-                    "Sin conexión. Reintento cada 10 segundos.".to_owned(),
-                ),
-                Link::On { user, .. } => (theme::OK, format!("Conectado como {user}")),
-            };
-            ui.horizontal(|ui| {
+            if ui
+                .add_enabled(!status.wanted(), button("Conectar", !status.wanted()))
+                .clicked()
+            {
+                self.save();
+                self.connect();
+            }
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 let (dot, _) = ui.allocate_exact_size(Vec2::splat(9.0), Sense::hover());
                 ui.painter().circle_filled(dot.center(), 4.5, color);
-                ui.label(text);
+                ui.add(egui::Label::new(text).truncate());
             });
         });
+        let failures = [
+            status.error.as_deref(),
+            self.save_failed
+                .then_some("No se pudieron guardar los datos en el disco."),
+            self.update_error.as_deref(),
+        ];
+        for error in failures.into_iter().flatten() {
+            ui.label(RichText::new(error).small().color(theme::ERROR));
+        }
+    }
+
+    fn settings_page(&mut self, ui: &mut Ui) {
+        let before = self.settings.clone();
+        let settings = &mut self.settings;
+        ui.heading("Prioridad");
+        option(
+            ui,
+            &mut settings.top_priority,
+            "Prioridad máxima sobre los juegos",
+            "Tu presencia se queda por encima de cualquier juego o launcher. Para conseguirlo, Discord la muestra como «Compitiendo».",
+        );
+        section(ui, "Ventana e inicio");
+        option(
+            ui,
+            &mut settings.close_to_tray,
+            "Al cerrar, seguir en la bandeja",
+            "Si lo desactivas, la X cierra la app del todo y tu presencia desaparece.",
+        );
+        option(
+            ui,
+            &mut settings.connect_on_open,
+            "Conectar al abrir la app",
+            "Activa el último perfil que usaste.",
+        );
+        ui.add_enabled_ui(self.installed, |ui| {
+            let help = if self.installed {
+                "Arranca en la bandeja y activa el último perfil que usaste."
+            } else {
+                "Disponible cuando la app está instalada."
+            };
+            if option(ui, &mut self.auto_start, "Iniciar con Windows", help) {
+                let _ = install::set_auto_start(self.auto_start);
+                self.auto_start = install::auto_start();
+            }
+        });
+        section(ui, "Actualizaciones");
+        option(
+            ui,
+            &mut settings.auto_update,
+            "Instalar las actualizaciones automáticamente",
+            "Se instalan mientras la app está en la bandeja. Si lo desactivas, te avisará con un botón.",
+        );
+
+        if self.settings != before {
+            self.save_failed = self.settings.save(&self.folder).is_err();
+            // El cambio de prioridad se nota al momento, sin enviar cambios a medio escribir.
+            if self.settings.top_priority != before.top_priority
+                && let (Some(sent), Some(service)) = (&self.sent, &self.service)
+                && service.status().wanted()
+            {
+                service.update(self.settings.outgoing(sent));
+            }
+        }
     }
 
     fn version(&mut self, ui: &mut Ui) {
@@ -468,7 +574,7 @@ impl App {
         let form = self.data.form().clone();
         let (large, small) = (form.large_image.trim(), form.small_image.trim());
         self.images.refresh(ui.ctx(), &[large, small]);
-        let kind = match form.kind {
+        let kind = match self.settings.kind(&form) {
             Kind::Playing => "Jugando",
             Kind::Listening => "Escuchando",
             Kind::Watching => "Viendo",
@@ -702,6 +808,20 @@ fn select<T: PartialEq + Copy>(
     response
 }
 
+/// Casilla con una explicación debajo. Devuelve si ha cambiado.
+fn option(ui: &mut Ui, value: &mut bool, label: &str, help: &str) -> bool {
+    let changed = ui.checkbox(value, label).changed();
+    let indent = Margin {
+        left: 24,
+        ..Margin::ZERO
+    };
+    Frame::new()
+        .inner_margin(indent)
+        .show(ui, |ui| ui.add(egui::Label::new(muted(help)).wrap()));
+    ui.add_space(8.0);
+    changed
+}
+
 fn section(ui: &mut Ui, title: &str) {
     ui.add_space(8.0);
     ui.separator();
@@ -709,7 +829,7 @@ fn section(ui: &mut Ui, title: &str) {
     ui.heading(title);
 }
 
-fn form(ui: &mut Ui, f: &mut Form, errors: &Errors, focus: &mut Option<Field>) {
+fn form(ui: &mut Ui, f: &mut Form, errors: &Errors, focus: &mut Option<Field>, fixed_kind: bool) {
     let mut fields = Fields { errors, focus };
     ui.heading("Aplicación");
     fields.text(ui, "ID de aplicación", Field::ClientId, &mut f.client_id);
@@ -727,17 +847,30 @@ fn form(ui: &mut Ui, f: &mut Form, errors: &Errors, focus: &mut Option<Field>) {
 
     section(ui, "Actividad");
     ui.columns(2, |c| {
-        select(
-            &mut c[0],
-            "Tipo",
-            &mut f.kind,
-            &[
-                (Kind::Playing, "Jugando"),
-                (Kind::Listening, "Escuchando"),
-                (Kind::Watching, "Viendo"),
-                (Kind::Competing, "Compitiendo"),
-            ],
-        );
+        // Con la prioridad máxima se enseña el tipo real, sin perder el elegido.
+        let mut competing = Kind::Competing;
+        c[0].add_enabled_ui(!fixed_kind, |ui| {
+            select(
+                ui,
+                "Tipo",
+                if fixed_kind {
+                    &mut competing
+                } else {
+                    &mut f.kind
+                },
+                &[
+                    (Kind::Playing, "Jugando"),
+                    (Kind::Listening, "Escuchando"),
+                    (Kind::Watching, "Viendo"),
+                    (Kind::Competing, "Compitiendo"),
+                ],
+            );
+        });
+        if fixed_kind {
+            c[0].label(muted(
+                "Fijado por la prioridad máxima. Se cambia en Ajustes.",
+            ));
+        }
         select(
             &mut c[1],
             "Texto junto a tu nombre",
@@ -912,6 +1045,7 @@ mod tests {
                         App::new(
                             ui.ctx(),
                             Start {
+                                settings: Settings::load(&folder),
                                 folder,
                                 hidden: false,
                                 cloak: None,
@@ -955,6 +1089,52 @@ mod tests {
         std::thread::sleep(SAVE_DELAY);
         h.run_steps(2);
         assert_eq!(store::load(&folder).form().client_id, "123456789012345678");
+        drop(h);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn settings_are_saved_and_the_buttons_stay_visible() {
+        let folder = temp("ajustes");
+        let mut h = harness(folder.clone());
+        for label in ["Conectar", "Desconectar", "Actualizar presencia"] {
+            h.get_by_label(label);
+        }
+        h.get_by_label("Compitiendo");
+        h.get_by_label("Ajustes").click();
+        h.run_steps(4);
+        h.get_by_label("Al cerrar, seguir en la bandeja").click();
+        h.run_steps(2);
+        h.get_by_label("Prioridad máxima sobre los juegos").click();
+        h.run_steps(2);
+        let expected = Settings {
+            close_to_tray: false,
+            top_priority: false,
+            ..Settings::default()
+        };
+        assert_eq!(Settings::load(&folder), expected);
+        h.get_by_label("Conectar");
+        h.get_by_label("Jugando");
+        h.get_by_label("Volver").click();
+        h.run_steps(4);
+        h.get_by_label("Perfil");
+        drop(h);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn errors_do_not_push_the_buttons_away() {
+        let folder = temp("errores");
+        let mut h = harness(folder.clone());
+        let before = h.get_by_label("Conectar").rect();
+        h.state_mut().as_mut().unwrap().update_error = Some("Un error".into());
+        h.run_steps(30);
+        h.get_by_label("Un error");
+        let after = h.get_by_label("Conectar").rect();
+        assert!(
+            (before.top() - after.top()).abs() < 40.0,
+            "{before:?} -> {after:?}"
+        );
         drop(h);
         std::fs::remove_dir_all(folder).unwrap();
     }

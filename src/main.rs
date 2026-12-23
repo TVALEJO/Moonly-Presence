@@ -8,6 +8,7 @@ mod install;
 mod instance;
 mod model;
 mod service;
+mod settings;
 mod store;
 mod theme;
 mod ui;
@@ -51,7 +52,10 @@ fn main() -> eframe::Result {
     }
 
     let hidden = has(install::HIDDEN) || has(install::TRAY);
-    let connect = has(install::HIDDEN) || has(install::CONNECT);
+    let settings = settings::Settings::load(&store::folder());
+    // Tras una actualización manda el estado que había antes de reiniciar.
+    let connect =
+        has(install::HIDDEN) || has(install::CONNECT) || (settings.connect_on_open && !updated);
     let icon =
         eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")).unwrap_or_default();
     let options = eframe::NativeOptions {
@@ -81,6 +85,7 @@ fn main() -> eframe::Result {
             let cloak = if hidden { cloak::Cloak::new(cc) } else { None };
             let start = Start {
                 folder: store::folder(),
+                settings,
                 hidden,
                 cloak,
                 connect,

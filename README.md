@@ -9,7 +9,8 @@ App de escritorio para Windows que personaliza tu estado de Discord (Rich Presen
 - Varios perfiles, guardados en tu equipo
 - Reconexión automática e inicio con Windows
 - Se actualiza sola
-- Al cerrar la ventana sigue en la bandeja; para salir, clic derecho en su icono y **Salir**
+- **Prioridad máxima:** tu presencia se queda por encima de los juegos
+- Sigue en la bandeja al cerrar la ventana, si quieres
 - Escrita en Rust, en un único ejecutable
 
 ## Uso
@@ -19,9 +20,13 @@ App de escritorio para Windows que personaliza tu estado de Discord (Rich Presen
 
 La app de escritorio de Discord tiene que estar abierta.
 
+## Prioridad sobre los juegos
+
+Cuando hay varias actividades, Discord elige cuál enseña según su tipo: *Compitiendo* va antes que *En directo*, *Jugando*, *Escuchando* y *Viendo*. Los juegos salen como *Jugando*, así que Moonly Presence usa *Compitiendo* para quedar por encima. Si prefieres elegir otro tipo, desactiva la **Prioridad máxima** en **Ajustes**; en ese caso un juego puede quitarle el sitio.
+
 ## Actualizaciones
 
-La app instalada consulta la última versión publicada en este repositorio al abrirse y cada 4 horas. Descarga el ejecutable, comprueba su huella SHA-256 y lo sustituye: en la bandeja lo hace sola; con la ventana abierta, espera a que pulses **Reiniciar y actualizar**.
+La app instalada consulta la última versión publicada en este repositorio al abrirse y cada 4 horas. Descarga el ejecutable, comprueba su huella SHA-256 y lo sustituye: en la bandeja lo hace sola, salvo que lo desactives en **Ajustes**; con la ventana abierta, espera a que pulses **Reiniciar y actualizar**.
 
 ## Desarrollo
 
