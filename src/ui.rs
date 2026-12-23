@@ -12,20 +12,24 @@ use crate::live::Sampler;
 use crate::model::{Form, Profiles};
 use crate::service::{Link, Service, Status};
 use crate::settings::Settings;
+use crate::sky::Sky;
 use crate::updater::{self, Update, Updater};
 use crate::{customrp, install, share, store, theme};
 use auto::Live;
 use dialogs::Dialog;
 use eframe::egui::{
-    self, Align, Button, CentralPanel, Context, CornerRadius, Frame, Layout, Margin, Panel,
-    RichText, ScrollArea, Sense, Stroke, TextureHandle, Ui, Vec2, ViewportCommand, vec2,
+    self, Align, Button, CentralPanel, Context, CornerRadius, Frame, Layout, Margin, Panel, Pos2,
+    Rect, RichText, ScrollArea, Sense, Stroke, TextureHandle, Ui, UiBuilder, Vec2, ViewportCommand,
+    pos2, vec2,
 };
 use form::{Caret, Fields, Section};
 use std::path::PathBuf;
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
-use widgets::{Mark, icon, icon_button, moon, muted, nav, option, primary, section, tab};
+use widgets::{chip, heading, icon, icon_button, moon, muted, option, page, primary, section, tab};
 
+/// Ancho de la columna del cielo.
+const SIDE: f32 = 370.0;
 const SAVE_DELAY: Duration = Duration::from_millis(400);
 
 /// Avisos de la bandeja y de otras instancias.
@@ -50,6 +54,11 @@ pub struct App {
     section: Section,
     caret: Option<Caret>,
     logo: Option<TextureHandle>,
+    sky: Sky,
+    /// Centro y radio de la luna que enmarca tu avatar.
+    moon: (Pos2, f32),
+    /// Hay que llevar a la vista el perfil elegido.
+    reveal: bool,
     /// Nombre del perfil que conectó la persona.
     base_name: String,
     /// Perfil que conectó la persona; vuelve cuando no manda ninguna regla.
@@ -113,6 +122,9 @@ impl App {
             section: Section::Texts,
             caret: None,
             logo: logo(ctx),
+            sky: Sky::new(),
+            moon: (pos2(SIDE / 2.0, 200.0), 96.0),
+            reveal: true,
             base_name: String::new(),
             base: None,
             live: None,
@@ -270,50 +282,35 @@ impl App {
         self.painted = true;
         self.dropped_files(ui.ctx());
         let status = self.status();
-        let bar = |fill, x, y| {
-            Frame::new()
-                .fill(fill)
-                .inner_margin(Margin::symmetric(x, y))
-        };
-        Panel::bottom("conexion")
-            .frame(bar(theme::PANEL, 24, 12))
-            .show(ui, |ui| self.connection_bar(ui, &status));
-        Panel::left("lateral")
-            .exact_size(220.0)
+        self.paint_sky(ui, &status);
+        let clear = |x, y| Frame::new().inner_margin(Margin::symmetric(x, y));
+        Panel::top("cabecera")
+            .show_separator_line(false)
+            .frame(clear(20, 12))
+            .show(ui, |ui| self.header(ui));
+        Panel::left("cielo")
+            .exact_size(SIDE)
             .resizable(false)
-            .frame(bar(theme::PANEL, 12, 16))
-            .show(ui, |ui| self.sidebar(ui, &status));
-        if self.page == Page::Profile {
-            Panel::top("vista previa")
-                .show_separator_line(false)
-                .frame(bar(theme::STAGE, 28, 18))
-                .show(ui, |ui| {
-                    self.profile_header(ui);
-                    ui.add_space(8.0);
-                    self.previews(ui, &status);
-                });
-            Panel::top("pestañas")
-                .frame(bar(theme::STAGE, 18, 0))
-                .show(ui, |ui| self.tabs(ui));
-        }
+            .show_separator_line(false)
+            .frame(Frame::new().inner_margin(Margin {
+                left: 20,
+                right: 0,
+                top: 4,
+                bottom: 20,
+            }))
+            .show(ui, |ui| self.side(ui, &status));
         CentralPanel::default()
-            .frame(Frame::new().fill(theme::BACKGROUND))
+            .frame(Frame::new().inner_margin(Margin {
+                left: 20,
+                right: 20,
+                top: 4,
+                bottom: 20,
+            }))
             .show(ui, |ui| {
-                ScrollArea::vertical()
-                    .id_salt((self.page, self.section))
-                    .auto_shrink(false)
-                    .show(ui, |ui| {
-                        Frame::new()
-                            .inner_margin(Margin::symmetric(28, 20))
-                            .show(ui, |ui| {
-                                ui.set_max_width(ui.available_width().min(860.0));
-                                match self.page {
-                                    Page::Profile => self.editor(ui),
-                                    Page::Automatic => self.automatic_page(ui),
-                                    Page::Settings => self.settings_page(ui),
-                                }
-                            });
-                    });
+                Frame::new()
+                    .fill(theme::GLASS)
+                    .corner_radius(CornerRadius::same(18))
+                    .show(ui, |ui| self.sheet(ui, &status));
             });
         self.dialogs(ui.ctx());
         self.toast(ui.ctx());
@@ -332,35 +329,152 @@ impl App {
         )
     }
 
-    fn sidebar(&mut self, ui: &mut Ui, status: &Status) {
-        ui.horizontal(|ui| {
-            ui.add_space(6.0);
-            if let Some(logo) = &self.logo {
-                ui.image((logo.id(), Vec2::splat(30.0)));
+    fn paint_sky(&mut self, ui: &Ui, status: &Status) {
+        let area = ui.max_rect();
+        let light = match status.link {
+            Link::Off => 0.0,
+            Link::Retrying => 0.15,
+            Link::Connecting => 0.5,
+            Link::On { .. } => 1.0,
+        };
+        self.sky.paint(ui, area, self.moon, light);
+    }
+
+    /// Logo, nombre y versión en el centro; las páginas, a la derecha.
+    fn header(&mut self, ui: &mut Ui) {
+        let row = vec2(ui.available_width(), 52.0);
+        let (area, _) = ui.allocate_exact_size(row, Sense::hover());
+        let mut right = ui.new_child(
+            UiBuilder::new()
+                .max_rect(area)
+                .layout(Layout::right_to_left(Align::Center)),
+        );
+        for (target, sign, color, text) in [
+            (Page::Settings, icon::SETTINGS, theme::VIOLET, "Ajustes"),
+            (Page::Automatic, icon::AUTOMATIC, theme::AMBER, "Automático"),
+        ] {
+            if page(&mut right, sign, color, text, self.page == target).clicked() {
+                self.page = target;
             }
-            ui.label(RichText::new(install::NAME).font(theme::bold(16.0)));
-        });
-        ui.add_space(14.0);
-        ui.horizontal(|ui| {
-            ui.add_space(8.0);
-            ui.label(muted("Perfiles"));
-        });
-        ui.spacing_mut().item_spacing.y = 2.0;
-        let in_use = self.in_use(status).map(str::to_owned);
-        let mut selected = None;
-        // Debajo caben siempre las dos acciones, la navegación y la versión.
+        }
+        let mut left = ui.new_child(
+            UiBuilder::new()
+                .max_rect(area)
+                .layout(Layout::left_to_right(Align::Center)),
+        );
+        let version = self.version(&mut left);
+
+        let painter = ui.painter();
+        let name = painter.layout_no_wrap(install::NAME.into(), theme::bold(17.0), theme::TEXT);
+        let small = egui::FontId::proportional(12.5);
+        let version = painter.layout_no_wrap(version, small, theme::SOFT);
+        let text = name.size().x.max(version.size().x);
+        let left = area.center().x - (text + 54.0) / 2.0;
+        if let Some(logo) = &self.logo {
+            let place =
+                Rect::from_center_size(pos2(left + 21.0, area.center().y), Vec2::splat(42.0));
+            egui::Image::new((logo.id(), place.size())).paint_at(ui, place);
+        }
+        let top = area.center().y - (name.size().y + version.size().y) / 2.0;
+        let below = top + name.size().y;
+        painter.galley(pos2(left + 54.0, top), name, theme::TEXT);
+        painter.galley(pos2(left + 54.0, below), version, theme::SOFT);
+    }
+
+    /// Columna abierta al cielo: lo que ven los demás y los botones de conexión.
+    fn side(&mut self, ui: &mut Ui, status: &Status) {
+        Panel::bottom("conexion")
+            .show_separator_line(false)
+            .frame(
+                Frame::new()
+                    .fill(theme::GLASS)
+                    .corner_radius(CornerRadius::same(18))
+                    .inner_margin(Margin::same(16)),
+            )
+            .show(ui, |ui| self.connection_bar(ui, status));
         ScrollArea::vertical()
-            .id_salt("perfiles")
-            .max_height((ui.available_height() - 236.0).max(76.0))
+            .id_salt("vista previa")
+            .auto_shrink(false)
+            .show(ui, |ui| self.previews(ui, status));
+    }
+
+    /// Hoja de trabajo: perfiles arriba y debajo la página elegida.
+    fn sheet(&mut self, ui: &mut Ui, status: &Status) {
+        ui.set_min_size(ui.available_size());
+        Frame::new()
+            .inner_margin(Margin {
+                left: 16,
+                right: 16,
+                top: 14,
+                bottom: 10,
+            })
             .show(ui, |ui| {
-                for name in self.data.profiles.keys() {
-                    let mark = Mark::Moon(in_use.as_deref() == Some(name));
-                    let current = self.page == Page::Profile && *name == self.data.current;
-                    if nav(ui, &mark, name, current).clicked() {
-                        selected = Some(name.clone());
-                    }
+                self.profiles(ui, status);
+                if self.page == Page::Profile {
+                    ui.add_space(4.0);
+                    self.tabs(ui);
                 }
             });
+        ScrollArea::vertical()
+            .id_salt((self.page, self.section))
+            .auto_shrink(false)
+            .show(ui, |ui| {
+                Frame::new()
+                    .inner_margin(Margin {
+                        left: 20,
+                        right: 20,
+                        top: 6,
+                        bottom: 18,
+                    })
+                    .show(ui, |ui| {
+                        ui.set_max_width(ui.available_width().min(860.0));
+                        match self.page {
+                            Page::Profile => self.editor(ui),
+                            Page::Automatic => self.automatic_page(ui),
+                            Page::Settings => self.settings_page(ui),
+                        }
+                    });
+            });
+    }
+
+    /// Todos los perfiles a mano; el punto encendido es el que se ve en Discord.
+    fn profiles(&mut self, ui: &mut Ui, status: &Status) {
+        let in_use = self.in_use(status).map(str::to_owned);
+        let mut selected = None;
+        let row = vec2(ui.available_width(), 38.0);
+        ui.allocate_ui_with_layout(row, Layout::right_to_left(Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            if self.page == Page::Profile {
+                self.profile_actions(ui);
+            }
+            if icon_button(ui, true, icon::IMPORT, "Importar").clicked() {
+                self.open_dialog(Dialog::import());
+            }
+            if icon_button(ui, true, icon::ADD, "Nuevo perfil").clicked() {
+                self.open_dialog(Dialog::create());
+            }
+            ui.add_space(6.0);
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                ScrollArea::horizontal()
+                    .id_salt("perfiles")
+                    .auto_shrink(false)
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        for name in self.data.profiles.keys() {
+                            let live = in_use.as_deref() == Some(name);
+                            let current = self.page == Page::Profile && *name == self.data.current;
+                            let chip = chip(ui, name, current, live);
+                            if chip.clicked() {
+                                selected = Some(name.clone());
+                            }
+                            if current && self.reveal {
+                                chip.scroll_to_me(None);
+                                self.reveal = false;
+                            }
+                        }
+                    });
+            });
+        });
         if let Some(name) = selected {
             self.page = Page::Profile;
             if name != self.data.current {
@@ -368,59 +482,37 @@ impl App {
                 self.profile_changed();
             }
         }
-        ui.add_space(4.0);
-        if nav(ui, &Mark::Icon(icon::ADD), "Nuevo perfil", false).clicked() {
-            self.open_dialog(Dialog::create());
-        }
-        if nav(ui, &Mark::Icon(icon::IMPORT), "Importar", false).clicked() {
-            self.open_dialog(Dialog::import());
-        }
-        ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
-            self.version(ui);
-            ui.add_space(8.0);
-            for (page, sign, text) in [
-                (Page::Settings, icon::SETTINGS, "Ajustes"),
-                (Page::Automatic, icon::AUTOMATIC, "Automático"),
-            ] {
-                if nav(ui, &Mark::Icon(sign), text, self.page == page).clicked() {
-                    self.page = page;
-                }
-            }
-        });
     }
 
-    fn profile_header(&mut self, ui: &mut Ui) {
-        let row = vec2(ui.available_width(), 34.0);
-        ui.allocate_ui_with_layout(row, Layout::right_to_left(Align::Center), |ui| {
-            let several = self.data.profiles.len() > 1;
-            if icon_button(ui, several, icon::DELETE, "Eliminar perfil").clicked() {
-                self.open_dialog(Dialog::Remove);
-            }
-            if icon_button(ui, true, icon::RENAME, "Renombrar perfil").clicked() {
-                self.open_dialog(Dialog::Rename(self.data.current.clone()));
-            }
-            if icon_button(ui, true, icon::SHARE, "Compartir perfil").clicked() {
-                ui.ctx()
-                    .copy_text(share::code(&self.data.current, self.data.form()));
-                let notice = "Código copiado. Quien lo reciba lo pega en Importar. Incluye tu ID de aplicación.";
-                self.notice = Some((notice.into(), Instant::now()));
-            }
-            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                let name = RichText::new(&self.data.current).font(theme::bold(21.0));
-                ui.add(egui::Label::new(name).truncate());
-            });
-        });
+    fn profile_actions(&mut self, ui: &mut Ui) {
+        let several = self.data.profiles.len() > 1;
+        if icon_button(ui, several, icon::DELETE, "Eliminar perfil").clicked() {
+            self.open_dialog(Dialog::Remove);
+        }
+        if icon_button(ui, true, icon::RENAME, "Renombrar perfil").clicked() {
+            self.open_dialog(Dialog::Rename(self.data.current.clone()));
+        }
+        if icon_button(ui, true, icon::SHARE, "Compartir perfil").clicked() {
+            ui.ctx()
+                .copy_text(share::code(&self.data.current, self.data.form()));
+            let notice =
+                "Código copiado. Quien lo reciba lo pega en Importar. Incluye tu ID de aplicación.";
+            self.notice = Some((notice.into(), Instant::now()));
+        }
     }
 
     fn tabs(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 2.0;
+            ui.spacing_mut().item_spacing.x = 6.0;
+            let count = Section::ALL.len() as f32;
+            let width = ((ui.available_width() - 6.0 * (count - 1.0)) / count).floor();
             for (section, text) in Section::ALL {
                 let problem = self
                     .errors
                     .keys()
                     .any(|field| Section::of(*field) == section);
-                if tab(ui, text, self.section == section, problem).clicked() {
+                let selected = self.section == section;
+                if tab(ui, width, section.badge(), text, selected, problem).clicked() {
                     self.section = section;
                 }
             }
@@ -459,7 +551,7 @@ impl App {
         egui::Area::new(egui::Id::unique("aviso"))
             .order(egui::Order::Foreground)
             .interactable(false)
-            .anchor(egui::Align2::CENTER_BOTTOM, vec2(110.0, -84.0))
+            .anchor(egui::Align2::CENTER_BOTTOM, vec2(SIDE / 2.0, -36.0))
             .show(ctx, |ui| {
                 Frame::new()
                     .fill(theme::RAISED)
@@ -474,6 +566,7 @@ impl App {
     }
 
     fn profile_changed(&mut self) {
+        self.reveal = true;
         self.errors.clear();
         self.caret = None;
         self.save();
@@ -524,53 +617,48 @@ impl App {
         let phase = ui
             .ctx()
             .animate_value_with_time(egui::Id::unique("fase"), target, 0.6);
-        // Altura fija: si ocupara todo el espacio libre, el panel crecería sin parar.
-        let row = vec2(ui.available_width(), 40.0);
-        ui.allocate_ui_with_layout(row, Layout::right_to_left(Align::Center), |ui| {
-            // Se resalta la acción que toca en cada momento.
-            let button = |text, main| {
-                if main {
-                    primary(text)
-                } else {
-                    Button::new(text)
-                }
-            };
-            if ui
-                .add_enabled(
-                    connected,
-                    button("Actualizar presencia", connected && pending),
-                )
-                .clicked()
-            {
+        ui.horizontal(|ui| {
+            let (space, _) = ui.allocate_exact_size(vec2(26.0, 38.0), Sense::hover());
+            moon(ui.painter(), space.center(), 11.0, phase, theme::PANEL);
+            ui.add_space(2.0);
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 1.0;
+                let text = RichText::new(text).font(theme::bold(14.5));
+                ui.add(egui::Label::new(text).truncate());
+                ui.add(egui::Label::new(muted(&detail)).truncate());
+            });
+        });
+        ui.add_space(6.0);
+        // Se resalta la acción que toca en cada momento.
+        let button = |text, main| {
+            if main {
+                primary(text)
+            } else {
+                Button::new(text)
+            }
+        };
+        let half = vec2((ui.available_width() - 8.0) / 2.0, 38.0);
+        ui.horizontal(|ui| {
+            let main = !status.wanted();
+            let connect = button("Conectar", main).min_size(half);
+            if ui.add_enabled(main, connect).clicked() {
                 self.save();
                 self.connect();
             }
-            if ui
-                .add_enabled(status.wanted(), Button::new("Desconectar"))
-                .clicked()
+            let disconnect = Button::new("Desconectar").min_size(half);
+            if ui.add_enabled(status.wanted(), disconnect).clicked()
                 && let Some(service) = &self.service
             {
                 service.disconnect();
             }
-            if ui
-                .add_enabled(!status.wanted(), button("Conectar", !status.wanted()))
-                .clicked()
-            {
+        });
+        let wide = vec2(ui.available_width(), 38.0);
+        let update = button("Actualizar presencia", connected && pending).min_size(wide);
+        ui.vertical_centered(|ui| {
+            if ui.add_enabled(connected, update).clicked() {
                 self.save();
                 self.connect();
             }
-            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                let (space, _) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::hover());
-                moon(ui.painter(), space.center(), 11.0, phase, theme::PANEL);
-                ui.add_space(4.0);
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 1.0;
-                    ui.add_space(1.0);
-                    let text = RichText::new(text).font(theme::bold(14.0));
-                    ui.add(egui::Label::new(text).truncate());
-                    ui.add(egui::Label::new(muted(&detail)).truncate());
-                });
-            });
         });
         let failures = [
             status.error.as_deref(),
@@ -586,9 +674,9 @@ impl App {
     fn settings_page(&mut self, ui: &mut Ui) {
         let before = self.settings.clone();
         let settings = &mut self.settings;
-        ui.label(RichText::new("Ajustes").font(theme::bold(21.0)));
+        heading(ui, icon::SETTINGS, theme::VIOLET, "Ajustes de la app", 19.0);
         ui.add_space(10.0);
-        section(ui, "Prioridad", |ui| {
+        section(ui, (icon::PRIORITY, theme::ROSE), "Prioridad", |ui| {
             option(
                 ui,
                 &mut settings.top_priority,
@@ -596,7 +684,7 @@ impl App {
                 "Tu presencia se queda por encima de cualquier juego o launcher. Para conseguirlo, Discord la muestra como «Compitiendo».",
             )
         });
-        section(ui, "Ventana e inicio", |ui| {
+        section(ui, (icon::WINDOW, theme::BLUE), "Ventana e inicio", |ui| {
             option(
                 ui,
                 &mut settings.close_to_tray,
@@ -621,7 +709,7 @@ impl App {
                 }
             });
         });
-        section(ui, "Actualizaciones", |ui| {
+        section(ui, (icon::UPDATES, theme::TEAL), "Actualizaciones", |ui| {
             option(
                 ui,
                 &mut settings.auto_update,
@@ -641,24 +729,17 @@ impl App {
         }
     }
 
-    fn version(&mut self, ui: &mut Ui) {
+    /// Texto de la versión; si hay otra lista, añade el botón para instalarla.
+    fn version(&mut self, ui: &mut Ui) -> String {
         match self.updater.state() {
-            Update::None => {
-                quiet(ui, &format!("Versión {}", install::VERSION));
-            }
-            Update::Downloading(version) => {
-                quiet(ui, &format!("Descargando la versión {version}…"));
-            }
+            Update::None => format!("Versión {}", install::VERSION),
+            Update::Downloading(version) => format!("Descargando la {version}…"),
             Update::Ready { version, file } => {
-                let width = vec2(ui.available_width(), 36.0);
-                if ui
-                    .add_sized(width, primary("Reiniciar y actualizar"))
-                    .clicked()
-                {
+                if ui.add(primary("Reiniciar y actualizar")).clicked() {
                     let _ = updater::first_attempt(&version);
                     self.apply_update(&file);
                 }
-                quiet(ui, &format!("La versión {version} está lista."));
+                format!("Versión {version} lista")
             }
         }
     }
@@ -682,14 +763,6 @@ fn clock(ms: i64) -> String {
     } else {
         format!("{minutes}:{seconds:02}")
     }
-}
-
-/// Texto pequeño alineado con las filas de la barra lateral.
-fn quiet(ui: &mut Ui, text: &str) {
-    ui.horizontal(|ui| {
-        ui.add_space(8.0);
-        ui.label(muted(text));
-    });
 }
 
 fn logo(ctx: &Context) -> Option<TextureHandle> {

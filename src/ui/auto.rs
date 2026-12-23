@@ -1,6 +1,6 @@
 //! Decide qué perfil y qué textos se envían en cada momento, y la página de reglas.
 use super::App;
-use super::widgets::{edit, group, icon, icon_button, muted, option, select};
+use super::widgets::{edit, group, heading, icon, icon_button, muted, option, select};
 use crate::activity::now_ms;
 use crate::automatic::{self, Rule, Trigger};
 use crate::live::{self, Needs};
@@ -217,7 +217,13 @@ impl App {
 
     pub(super) fn automatic_page(&mut self, ui: &mut Ui) {
         let before = self.settings.clone();
-        ui.label(RichText::new("Automático").font(theme::bold(21.0)));
+        heading(
+            ui,
+            icon::AUTOMATIC,
+            theme::AMBER,
+            "Cambios automáticos",
+            19.0,
+        );
         ui.add_space(10.0);
         group().show(ui, |ui| {
             option(
