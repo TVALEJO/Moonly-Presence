@@ -1,4 +1,5 @@
 //! Ajustes de la app, guardados junto a los perfiles en ajustes.json.
+use crate::automatic::Rule;
 use crate::model::{Form, Kind};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -15,6 +16,9 @@ pub struct Settings {
     /// Instalar las versiones nuevas sin preguntar mientras está en la bandeja.
     pub auto_update: bool,
     pub top_priority: bool,
+    /// Cambiar de perfil según las reglas; manda la primera que se cumple.
+    pub automatic: bool,
+    pub rules: Vec<Rule>,
 }
 
 impl Default for Settings {
@@ -24,6 +28,8 @@ impl Default for Settings {
             connect_on_open: false,
             auto_update: true,
             top_priority: true,
+            automatic: true,
+            rules: Vec::new(),
         }
     }
 }
@@ -41,6 +47,10 @@ impl Settings {
         let temp = folder.join("ajustes.json.tmp");
         fs::write(&temp, serde_json::to_vec_pretty(self)?)?;
         fs::rename(temp, folder.join(FILE))
+    }
+
+    pub fn active_rules(&self) -> &[Rule] {
+        if self.automatic { &self.rules } else { &[] }
     }
 
     /// Tipo que se envía a Discord. Al elegir qué actividad enseña, Discord compara primero el

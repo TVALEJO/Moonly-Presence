@@ -62,7 +62,7 @@ mod tests {
         let base = temp("guardar");
         let folder = base.join("Moonly Presence");
         let mut data = Profiles::default();
-        data.create("Juegos †");
+        data.create("Juegos †", Default::default());
         save(&folder, &data).unwrap();
         assert_eq!(load(&folder), data);
         fs::remove_dir_all(base).unwrap();

@@ -1,15 +1,20 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 //! Moonly Presence: estado personalizado para Discord.
 mod activity;
+mod automatic;
 mod cloak;
+mod customrp;
 mod discord;
 mod images;
 mod install;
 mod instance;
+mod live;
 mod model;
 mod service;
 mod settings;
+mod share;
 mod store;
+mod templates;
 mod theme;
 mod ui;
 mod updater;
@@ -61,8 +66,8 @@ fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: ViewportBuilder::default()
             .with_title(install::NAME)
-            .with_inner_size([1040.0, 760.0])
-            .with_min_inner_size([860.0, 560.0])
+            .with_inner_size([1100.0, 760.0])
+            .with_min_inner_size([940.0, 600.0])
             .with_active(!hidden)
             .with_icon(icon),
         centered: true,

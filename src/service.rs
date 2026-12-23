@@ -40,6 +40,7 @@ impl Status {
 enum Command {
     Connect(Box<Form>),
     Update(Box<Form>),
+    Refresh(Box<Form>),
     Disconnect,
     Quit,
 }
@@ -62,6 +63,7 @@ impl Service {
             client: None,
             form: None,
             connected_at: 0,
+            updated_at: 0,
             deadline: None,
         };
         let thread = std::thread::spawn(move || worker.run(&receiver));
@@ -85,6 +87,11 @@ impl Service {
 
     pub fn update(&self, form: Form) {
         self.send(Command::Update(Box::new(form)));
+    }
+
+    /// Cambia los textos sin reiniciar el tiempo «desde la última actualización».
+    pub fn refresh(&self, form: Form) {
+        self.send(Command::Refresh(Box::new(form)));
     }
 
     pub fn disconnect(&self) {
@@ -113,6 +120,7 @@ struct Worker {
     client: Option<Client>,
     form: Option<Form>,
     connected_at: i64,
+    updated_at: i64,
     /// Límite del saludo si hay cliente; momento del reintento si no lo hay.
     deadline: Option<Instant>,
 }
@@ -131,7 +139,11 @@ impl Worker {
                     self.form = Some(*form);
                     self.open();
                 }
-                Ok(Command::Update(form)) => self.update(*form),
+                Ok(Command::Update(form)) => {
+                    self.updated_at = now_ms();
+                    self.update(*form);
+                }
+                Ok(Command::Refresh(form)) => self.update(*form),
                 Ok(Command::Disconnect) => {
                     self.form = None;
                     self.close();
@@ -192,11 +204,12 @@ impl Worker {
             .as_ref()
             .is_some_and(|old| old.client_id.trim() == form.client_id.trim());
         self.form = Some(form);
-        if same_app && self.connected_at > 0 {
-            self.publish();
-        } else {
+        if !same_app {
             self.open();
+        } else if self.connected_at > 0 {
+            self.publish();
         }
+        // Si aún está conectando, se enviará al terminar.
     }
 
     fn publish(&mut self) {
@@ -205,6 +218,7 @@ impl Worker {
         };
         let times = Times {
             now: now_ms(),
+            updated_at: self.updated_at,
             connected_at: self.connected_at,
             app_started_at: self.app_started_at,
         };
@@ -231,6 +245,7 @@ impl Worker {
             Ok(Some(Event::Ready { user })) => {
                 self.deadline = None;
                 self.connected_at = now_ms();
+                self.updated_at = self.connected_at;
                 let since = self.connected_at;
                 self.set(|status| {
                     *status = Status {
@@ -240,10 +255,13 @@ impl Worker {
                 });
                 self.publish();
             }
-            Ok(Some(Event::Accepted)) => self.set(|status| {
-                status.error = None;
-                status.updated_at = Some(now_ms());
-            }),
+            Ok(Some(Event::Accepted)) => {
+                let updated_at = self.updated_at;
+                self.set(|status| {
+                    status.error = None;
+                    status.updated_at = Some(updated_at);
+                });
+            }
             // Un rechazo de los datos no corta la conexión.
             Ok(Some(Event::Rejected(message))) => {
                 self.set(|status| {
