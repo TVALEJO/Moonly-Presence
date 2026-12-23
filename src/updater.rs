@@ -69,6 +69,8 @@ pub fn agent(https_only: bool) -> ureq::Agent {
         .tls_config(
             ureq::tls::TlsConfig::builder()
                 .provider(ureq::tls::TlsProvider::NativeTls)
+                // La lista propia de ureq no reconoce la cadena de sitios como los de Vercel.
+                .root_certs(ureq::tls::RootCerts::PlatformVerifier)
                 .build(),
         )
         .build()

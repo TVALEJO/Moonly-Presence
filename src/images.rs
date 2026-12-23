@@ -110,4 +110,15 @@ mod tests {
         );
         assert!(super::decode(b"<html>").is_none());
     }
+
+    #[test]
+    #[ignore = "necesita internet"]
+    fn loads_images_from_vercel_and_github() {
+        for url in [
+            "https://moonly-hub-topaz.vercel.app/img/moonly-rpc.webp",
+            "https://raw.githubusercontent.com/TVALEJO/Moonly-Presence/main/assets/icon.png",
+        ] {
+            assert!(super::fetch(url).is_some(), "{url}");
+        }
+    }
 }
