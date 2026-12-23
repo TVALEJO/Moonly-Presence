@@ -1,6 +1,6 @@
 //! Cómo se ve la presencia en Discord. Cada parte lleva a sus campos.
 use super::form::Section;
-use super::widgets::{hotspot, icon, muted};
+use super::widgets::{hotspot, icon};
 use super::{App, Page, clock};
 use crate::activity::{self, Times, now_ms};
 use crate::images::Preview;
@@ -8,39 +8,24 @@ use crate::model::{Display, Form, Kind, TimeMode};
 use crate::service::{Link, Status};
 use crate::theme;
 use eframe::egui::{
-    self, Align, Align2, CornerRadius, Frame, Label, Layout, Margin, Rect, RichText, Sense, Ui,
-    UiBuilder, Vec2, vec2,
+    self, Align, Align2, CornerRadius, Frame, Label, Layout, Margin, Pos2, Rect, RichText, Sense,
+    Ui, UiBuilder, Vec2, pos2, vec2,
 };
-
-const CARD_WIDTH: f32 = 350.0;
 
 impl App {
     pub(super) fn previews(&mut self, ui: &mut Ui, status: &Status) {
         let form = self.preview();
         let kind = self.settings.kind(&form);
         let mut go = None;
-        ui.horizontal_top(|ui| {
-            ui.spacing_mut().item_spacing.x = 24.0;
-            let left = (ui.available_width() - CARD_WIDTH - 24.0).clamp(180.0, 480.0);
-            ui.allocate_ui_with_layout(vec2(left, 0.0), Layout::top_down(Align::Min), |ui| {
-                ui.set_width(left);
-                ui.label(muted("En la lista de miembros"));
-                member(ui, &form, kind, status, &mut go);
-                ui.add_space(8.0);
-                ui.label(muted(
-                    "Pulsa una parte de la vista previa para editarla. Discord puede mostrarla algo distinta.",
-                ));
-            });
-            ui.allocate_ui_with_layout(
-                vec2(CARD_WIDTH, 0.0),
-                Layout::top_down(Align::Min),
-                |ui| {
-                    ui.set_width(CARD_WIDTH);
-                    ui.label(muted("En tu perfil"));
-                    self.card(ui, &form, kind, status, &mut go);
-                },
-            );
-        });
+        // La luna crece con la ventana y deja sitio a la tarjeta de debajo.
+        let height = (ui.available_height() - 214.0).clamp(200.0, 330.0);
+        let size = vec2(ui.available_width(), height);
+        let (stage, _) = ui.allocate_exact_size(size, Sense::hover());
+        let radius = (height * 0.36).min(108.0);
+        let center = stage.center() - vec2(0.0, 6.0);
+        self.moon = (center, radius);
+        member(ui, center, radius, &form, kind, status, &mut go);
+        self.card(ui, &form, kind, status, &mut go);
         if let Some(section) = go {
             self.page = Page::Profile;
             self.section = section;
@@ -249,51 +234,62 @@ pub(super) fn member_line(form: &Form, kind: Kind) -> String {
     }
 }
 
-fn member(ui: &mut Ui, form: &Form, kind: Kind, status: &Status, go: &mut Option<Section>) {
+/// Tu avatar y tu línea de la lista de miembros, dentro de la luna.
+fn member(
+    ui: &mut Ui,
+    center: Pos2,
+    radius: f32,
+    form: &Form,
+    kind: Kind,
+    status: &Status,
+    go: &mut Option<Section>,
+) {
     let user = match &status.link {
         Link::On { user, .. } => user.as_str(),
         _ => "Tú",
     };
-    let frame = Frame::new()
-        .fill(theme::CARD)
-        .corner_radius(CornerRadius::same(10))
-        .inner_margin(Margin::symmetric(12, 10))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 12.0;
-                let (rect, _) = ui.allocate_exact_size(Vec2::splat(34.0), Sense::hover());
-                let painter = ui.painter();
-                painter.circle_filled(rect.center(), 17.0, theme::CARD_RAISED);
-                let initial = user.chars().next().unwrap_or(' ').to_uppercase();
-                painter.text(
-                    rect.center(),
-                    Align2::CENTER_CENTER,
-                    initial,
-                    theme::bold(14.0),
-                    theme::TEXT,
-                );
-                let dot = rect.max - Vec2::splat(4.0);
-                painter.circle_filled(dot, 7.0, theme::CARD);
-                painter.circle_filled(dot, 4.5, theme::OK);
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 1.0;
-                    let mut line =
-                        |text: RichText| ui.add(Label::new(text).truncate().selectable(false));
-                    line(RichText::new(user).font(theme::bold(13.5)));
-                    line(
-                        RichText::new(member_line(form, kind))
-                            .size(12.0)
-                            .color(theme::CARD_MUTED),
-                    );
-                });
-            });
-        });
-    if hotspot(
-        ui,
-        frame.response.rect.shrink(4.0),
-        "Editar el texto de la lista",
-    ) {
+    let width = radius * 1.56;
+    let painter = ui.painter();
+    let face = center - vec2(0.0, radius * 0.40);
+    let size = radius * 0.27;
+    painter.circle_filled(face, size, theme::RAISED);
+    let initial = user.chars().next().unwrap_or(' ').to_uppercase();
+    painter.text(
+        face,
+        Align2::CENTER_CENTER,
+        initial,
+        theme::bold(size * 0.95),
+        theme::TEXT,
+    );
+    let dot = face + Vec2::splat(size * 0.72);
+    painter.circle_filled(dot, size * 0.34, theme::NIGHT);
+    let color = if matches!(status.link, Link::On { .. }) {
+        theme::OK
+    } else {
+        theme::FAINT
+    };
+    painter.circle_filled(dot, size * 0.22, color);
+
+    let mut area = Rect::from_center_size(face, Vec2::splat(size * 2.0));
+    let mut top = face.y + size + 8.0;
+    let mut text = |text: &str, font, color, rows| {
+        let mut job = egui::text::LayoutJob::simple(text.to_owned(), font, color, width);
+        job.halign = Align::Center;
+        job.wrap.max_rows = rows;
+        job.wrap.break_anywhere = rows == 1;
+        let galley = ui.painter().layout_job(job);
+        let height = galley.size().y;
+        ui.painter().galley(pos2(center.x, top), galley, color);
+        area = area.union(Rect::from_center_size(
+            pos2(center.x, top + height / 2.0),
+            vec2(width, height),
+        ));
+        top += height + 2.0;
+    };
+    text(user, theme::bold(16.0), theme::TEXT, 1);
+    let line = member_line(form, kind);
+    text(&line, egui::FontId::proportional(12.5), theme::SOFT, 2);
+    if hotspot(ui, area, "Editar el texto de la lista") {
         *go = Some(Section::Texts);
     }
 }

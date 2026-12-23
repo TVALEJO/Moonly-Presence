@@ -1,4 +1,5 @@
-//! Colores del logo de Moonly Presence y tipografía de Windows.
+//! Colores del eclipse de Moonly Presence y tipografía de Windows.
+//! La luz del sol es la acción, el lila claro es lo elegido y el violeta es la noche de fondo.
 use eframe::egui::{
     self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Stroke, TextStyle,
 };
@@ -8,26 +9,40 @@ const fn rgb(r: u8, g: u8, b: u8) -> Color32 {
     Color32::from_rgb(r, g, b)
 }
 
-pub const BACKGROUND: Color32 = rgb(17, 17, 23);
-pub const PANEL: Color32 = rgb(23, 23, 31);
-/// Banda de la vista previa.
-pub const STAGE: Color32 = rgb(22, 22, 30);
-pub const INPUT: Color32 = rgb(30, 30, 40);
-pub const RAISED: Color32 = rgb(54, 53, 71);
-pub const HOVER: Color32 = rgb(31, 31, 42);
-pub const SELECTED: Color32 = rgb(41, 38, 68);
+/// Interior de la luna.
+pub const NIGHT: Color32 = rgb(12, 7, 26);
+pub const PANEL: Color32 = rgb(25, 15, 47);
+/// Panel sobre el cielo: deja adivinar las nubes sin estorbar a la lectura.
+pub const GLASS: Color32 = Color32::from_rgba_premultiplied(17, 9, 33, 226);
+/// Chapa de los textos sueltos sobre el cielo.
+pub const PLATE: Color32 = Color32::from_rgba_premultiplied(13, 7, 27, 190);
+pub const INPUT: Color32 = rgb(35, 23, 62);
+pub const RAISED: Color32 = rgb(66, 46, 108);
+pub const HOVER: Color32 = rgb(45, 30, 79);
 pub const CLEAR: Color32 = Color32::TRANSPARENT;
-pub const LINE: Color32 = rgb(41, 41, 54);
-pub const TEXT: Color32 = rgb(238, 238, 246);
-pub const SOFT: Color32 = rgb(199, 198, 214);
-pub const MUTED: Color32 = rgb(158, 157, 178);
-pub const FAINT: Color32 = rgb(104, 103, 124);
-/// Violeta del logo: lo elegido.
-pub const ACCENT: Color32 = rgb(104, 88, 236);
-pub const ACCENT_TEXT: Color32 = rgb(178, 168, 255);
-/// Luz de luna: la acción principal y lo que está en marcha.
-pub const MOON: Color32 = rgb(231, 227, 255);
-pub const ON_MOON: Color32 = rgb(24, 20, 48);
+pub const LINE: Color32 = rgb(54, 37, 89);
+pub const TEXT: Color32 = rgb(243, 237, 251);
+pub const SOFT: Color32 = rgb(214, 201, 235);
+pub const MUTED: Color32 = rgb(175, 160, 203);
+pub const FAINT: Color32 = rgb(122, 103, 158);
+/// Lila claro: lo elegido, siempre con texto oscuro.
+pub const SELECTED: Color32 = rgb(229, 215, 251);
+pub const ON_SELECTED: Color32 = rgb(38, 20, 72);
+pub const ON_SELECTED_SOFT: Color32 = rgb(88, 66, 128);
+/// Violeta de la marca: interruptores encendidos.
+pub const ACCENT: Color32 = rgb(128, 82, 240);
+pub const ACCENT_TEXT: Color32 = rgb(203, 178, 255);
+pub const MOON: Color32 = rgb(240, 232, 255);
+/// Luz del sol: la acción que toca en cada pantalla.
+pub const SUN: Color32 = rgb(255, 172, 128);
+pub const ON_SUN: Color32 = rgb(60, 20, 38);
+/// Azulejos de cada función.
+pub const VIOLET: Color32 = rgb(126, 84, 236);
+pub const ROSE: Color32 = rgb(214, 74, 134);
+pub const BLUE: Color32 = rgb(56, 112, 224);
+pub const TEAL: Color32 = rgb(18, 138, 132);
+pub const AMBER: Color32 = rgb(196, 104, 30);
+pub const BLURPLE: Color32 = rgb(88, 101, 242);
 pub const ERROR: Color32 = rgb(255, 143, 156);
 pub const OK: Color32 = rgb(111, 207, 151);
 pub const WAIT: Color32 = rgb(232, 183, 92);
@@ -62,7 +77,7 @@ pub fn apply(ctx: &egui::Context) {
         style.spacing.interact_size.y = 36.0;
 
         let visuals = &mut style.visuals;
-        visuals.panel_fill = BACKGROUND;
+        visuals.panel_fill = CLEAR;
         visuals.window_fill = PANEL;
         visuals.window_corner_radius = CornerRadius::same(14);
         visuals.menu_corner_radius = CornerRadius::same(10);
@@ -80,15 +95,15 @@ pub fn apply(ctx: &egui::Context) {
             &mut widgets.active,
             &mut widgets.open,
         ] {
-            widget.corner_radius = CornerRadius::same(8);
+            widget.corner_radius = CornerRadius::same(10);
             widget.bg_stroke = Stroke::new(1.0, LINE);
             widget.fg_stroke = Stroke::new(1.0, TEXT);
             widget.expansion = 0.0;
         }
         widgets.inactive.weak_bg_fill = INPUT;
         widgets.inactive.bg_fill = INPUT;
-        widgets.hovered.weak_bg_fill = rgb(38, 38, 51);
-        widgets.hovered.bg_fill = rgb(38, 38, 51);
+        widgets.hovered.weak_bg_fill = HOVER;
+        widgets.hovered.bg_fill = HOVER;
         widgets.active.weak_bg_fill = RAISED;
         widgets.open.weak_bg_fill = INPUT;
         widgets.hovered.bg_stroke.color = FAINT;

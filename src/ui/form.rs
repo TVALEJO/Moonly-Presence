@@ -1,12 +1,12 @@
 //! Campos del perfil, repartidos en pestañas.
-use super::widgets::{edit, group, muted, segmented, select};
+use super::widgets::{edit, group, icon, muted, segmented, select};
 use crate::activity::{Errors, Field};
 use crate::live::VARIABLES;
 use crate::model::{Display, Every, Form, Kind, PhraseField, TimeMode};
 use crate::theme;
 use eframe::egui::text::{CCursor, CCursorRange};
 use eframe::egui::text_edit::TextEditState;
-use eframe::egui::{Align, Id, Margin, RichText, TextEdit, Ui, vec2};
+use eframe::egui::{Align, Color32, Id, Margin, RichText, TextEdit, Ui, vec2};
 
 const PORTAL: &str = "https://discord.com/developers/applications";
 
@@ -29,6 +29,17 @@ impl Section {
         (Self::Time, "Tiempo"),
         (Self::Discord, "ID de Discord"),
     ];
+
+    pub(super) fn badge(self) -> (&'static str, Color32) {
+        match self {
+            Self::Texts => (icon::TEXTS, theme::VIOLET),
+            Self::Phrases => (icon::PHRASES, theme::ROSE),
+            Self::Images => (icon::IMAGES, theme::TEAL),
+            Self::Buttons => (icon::BUTTONS, theme::BLUE),
+            Self::Time => (icon::TIME, theme::AMBER),
+            Self::Discord => (icon::DISCORD, theme::BLURPLE),
+        }
+    }
 
     pub(super) fn of(field: Field) -> Self {
         match field {
