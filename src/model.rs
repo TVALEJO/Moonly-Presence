@@ -33,6 +33,37 @@ pub enum TimeMode {
     None,
 }
 
+/// Campo que ocupan las frases que rotan.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PhraseField {
+    #[default]
+    Details,
+    State,
+}
+
+/// Discord limita los cambios: 15 segundos es lo mínimo seguro.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Every {
+    Seconds15,
+    #[default]
+    Seconds30,
+    Minute1,
+    Minutes5,
+}
+
+impl Every {
+    pub fn seconds(self) -> u64 {
+        match self {
+            Self::Seconds15 => 15,
+            Self::Seconds30 => 30,
+            Self::Minute1 => 60,
+            Self::Minutes5 => 300,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Form {
@@ -47,6 +78,10 @@ pub struct Form {
     pub state_url: String,
     pub party_size: String,
     pub party_max: String,
+    /// Una frase por línea; vacío si no se usan.
+    pub phrases: String,
+    pub phrases_in: PhraseField,
+    pub phrases_every: Every,
     pub time_mode: TimeMode,
     pub time_start: String,
     pub time_end: String,
@@ -115,11 +150,21 @@ impl Profiles {
         }
     }
 
-    pub fn create(&mut self, name: &str) {
-        let form = Form {
-            client_id: self.form().client_id.clone(),
-            ..Form::default()
-        };
+    /// Nombre libre parecido a `name`, de 40 caracteres como máximo.
+    pub fn unique_name(&self, name: &str) -> String {
+        let name: String = name.trim().chars().take(40).collect();
+        let base: String = name.chars().take(36).collect();
+        std::iter::once(name)
+            .chain((2..).map(|number| format!("{} {number}", base.trim())))
+            .find(|name| !name.is_empty() && !self.profiles.contains_key(name))
+            .unwrap_or_default()
+    }
+
+    /// Añade un perfil y lo selecciona. Si no trae ID, usa el del perfil actual.
+    pub fn create(&mut self, name: &str, mut form: Form) {
+        if form.client_id.trim().is_empty() {
+            form.client_id = self.form().client_id.clone();
+        }
         self.profiles.insert(name.to_owned(), form);
         self.current = name.to_owned();
     }
@@ -162,13 +207,15 @@ mod tests {
     fn manages_profiles() {
         let mut data = Profiles::default();
         data.form_mut().client_id = "9".into();
-        data.create("Juegos");
+        data.create("Juegos", Form::default());
         assert_eq!(
             (data.current.as_str(), data.form().client_id.as_str()),
             ("Juegos", "9")
         );
         assert!(data.name_error("Principal", false).is_some());
         assert!(data.name_error("Juegos", true).is_none());
+        assert_eq!(data.unique_name("Juegos"), "Juegos 2");
+        assert_eq!(data.unique_name("Otro"), "Otro");
         data.rename("Trabajo");
         assert!(!data.profiles.contains_key("Juegos"));
         data.remove_current();

@@ -1,23 +1,32 @@
 //! Ventana principal.
+mod auto;
+mod dialogs;
+mod form;
+mod preview;
+mod widgets;
+
 use crate::activity::{self, Errors, Field, Times, now_ms};
 use crate::cloak::Cloak;
-use crate::images::{Images, Preview};
-use crate::model::{Display, Form, Kind, Profiles, TimeMode};
+use crate::images::Images;
+use crate::live::Sampler;
+use crate::model::{Form, Profiles};
 use crate::service::{Link, Service, Status};
 use crate::settings::Settings;
 use crate::updater::{self, Update, Updater};
-use crate::{install, store, theme};
+use crate::{customrp, install, share, store, theme};
+use auto::Live;
+use dialogs::Dialog;
 use eframe::egui::{
-    self, Align, Button, CentralPanel, Color32, ComboBox, Context, CornerRadius, Frame, Id, Layout,
-    Margin, Modal, Panel, Rect, Response, RichText, ScrollArea, Sense, Stroke, TextEdit, Ui,
-    UiBuilder, Vec2, ViewportCommand, vec2,
+    self, Align, Button, CentralPanel, Context, CornerRadius, Frame, Layout, Margin, Panel,
+    RichText, ScrollArea, Sense, Stroke, TextureHandle, Ui, Vec2, ViewportCommand, vec2,
 };
+use form::{Caret, Fields, Section};
 use std::path::PathBuf;
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
+use widgets::{Mark, icon, icon_button, moon, muted, nav, option, primary, section, tab};
 
 const SAVE_DELAY: Duration = Duration::from_millis(400);
-const PORTAL: &str = "https://discord.com/developers/applications";
 
 /// Avisos de la bandeja y de otras instancias.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -26,19 +35,33 @@ pub enum External {
     Quit,
 }
 
-enum Dialog {
-    Create(String),
-    Rename(String),
-    Remove,
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Page {
+    Profile,
+    Automatic,
+    Settings,
 }
 
 pub struct App {
     folder: PathBuf,
     data: Profiles,
     settings: Settings,
-    settings_open: bool,
-    /// Último formulario enviado a Discord.
-    sent: Option<Form>,
+    page: Page,
+    section: Section,
+    caret: Option<Caret>,
+    logo: Option<TextureHandle>,
+    /// Nombre del perfil que conectó la persona.
+    base_name: String,
+    /// Perfil que conectó la persona; vuelve cuando no manda ninguna regla.
+    base: Option<Form>,
+    live: Option<Live>,
+    sampler: Sampler,
+    /// Programas con ventana, para elegirlos en una regla.
+    programs: Vec<String>,
+    /// Configuración de CustomRP, si está en este equipo.
+    customrp: Option<PathBuf>,
+    notice: Option<(String, Instant)>,
+    opened: Instant,
     errors: Errors,
     /// Primer campo incorrecto, para llevar allí el cursor.
     focus: Option<Field>,
@@ -86,8 +109,18 @@ impl App {
             data: store::load(&folder),
             folder,
             settings: start.settings,
-            settings_open: false,
-            sent: None,
+            page: Page::Profile,
+            section: Section::Texts,
+            caret: None,
+            logo: logo(ctx),
+            base_name: String::new(),
+            base: None,
+            live: None,
+            sampler: Sampler::start(repaint()),
+            programs: Vec::new(),
+            customrp: customrp::installed(),
+            notice: None,
+            opened: Instant::now(),
             errors: Errors::new(),
             focus: None,
             dialog: None,
@@ -112,6 +145,10 @@ impl App {
             tray: start.tray,
         };
         app.save();
+        // Lo primero que hace falta es el ID.
+        if app.data.form().client_id.trim().is_empty() {
+            app.section = Section::Discord;
+        }
         if start.connect {
             app.connect();
             // Si falta algún dato, se abre la ventana para corregirlo.
@@ -135,25 +172,26 @@ impl App {
     }
 
     fn connect(&mut self) {
-        let now = now_ms();
+        self.errors = self.check(self.data.form(), now_ms());
+        self.focus = self.errors.keys().next().copied();
+        if self.errors.is_empty() {
+            self.activate();
+        } else {
+            self.page = Page::Profile;
+            if let Some(field) = self.focus {
+                self.section = Section::of(field);
+            }
+        }
+    }
+
+    fn check(&self, form: &Form, now: i64) -> Errors {
         let times = Times {
             now,
+            updated_at: now,
             connected_at: now,
             app_started_at: self.app_started_at,
         };
-        self.errors = activity::build(self.data.form(), times)
-            .err()
-            .unwrap_or_default();
-        self.focus = self.errors.keys().next().copied();
-        if let (true, Some(service)) = (self.errors.is_empty(), &self.service) {
-            let form = self.settings.outgoing(self.data.form());
-            self.sent = Some(self.data.form().clone());
-            if matches!(service.status().link, Link::On { .. }) {
-                service.update(form)
-            } else {
-                service.connect(form)
-            }
-        }
+        activity::build(form, times).err().unwrap_or_default()
     }
 
     fn show_window(&mut self, ctx: &Context) {
@@ -210,6 +248,7 @@ impl App {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             ctx.send_viewport_cmd(ViewportCommand::Visible(false));
         }
+        self.automate(ctx);
         if let Some(since) = self.dirty_since {
             match SAVE_DELAY.checked_sub(since.elapsed()) {
                 Some(left) => ctx.request_repaint_after(left),
@@ -229,222 +268,264 @@ impl App {
 
     pub fn show(&mut self, ui: &mut Ui) {
         self.painted = true;
+        self.dropped_files(ui.ctx());
         let status = self.status();
+        let bar = |fill, x, y| {
+            Frame::new()
+                .fill(fill)
+                .inner_margin(Margin::symmetric(x, y))
+        };
         Panel::bottom("conexion")
-            .frame(
-                Frame::new()
-                    .fill(theme::PANEL)
-                    .inner_margin(Margin::symmetric(26, 12)),
-            )
+            .frame(bar(theme::PANEL, 24, 12))
             .show(ui, |ui| self.connection_bar(ui, &status));
-        Panel::right("lateral")
-            .exact_size(330.0)
+        Panel::left("lateral")
+            .exact_size(220.0)
             .resizable(false)
-            .frame(
-                Frame::new()
-                    .fill(theme::PANEL)
-                    .inner_margin(Margin::same(20)),
-            )
-            .show(ui, |ui| self.side(ui, &status));
-        Panel::top("perfiles")
-            .frame(
-                Frame::new()
-                    .fill(theme::BACKGROUND)
-                    .inner_margin(Margin::symmetric(26, 14)),
-            )
-            .show(ui, |ui| self.profile_bar(ui));
+            .frame(bar(theme::PANEL, 12, 16))
+            .show(ui, |ui| self.sidebar(ui, &status));
+        if self.page == Page::Profile {
+            Panel::top("vista previa")
+                .show_separator_line(false)
+                .frame(bar(theme::STAGE, 28, 18))
+                .show(ui, |ui| {
+                    self.profile_header(ui);
+                    ui.add_space(8.0);
+                    self.previews(ui, &status);
+                });
+            Panel::top("pestañas")
+                .frame(bar(theme::STAGE, 18, 0))
+                .show(ui, |ui| self.tabs(ui));
+        }
         CentralPanel::default()
             .frame(Frame::new().fill(theme::BACKGROUND))
             .show(ui, |ui| {
-                if self.settings_open {
-                    ScrollArea::vertical()
-                        .id_salt("ajustes")
-                        .auto_shrink(false)
-                        .show(ui, |ui| {
-                            Frame::new()
-                                .inner_margin(Margin::symmetric(26, 18))
-                                .show(ui, |ui| self.settings_page(ui));
-                        });
-                    return;
-                }
-                ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-                    Frame::new()
-                        .inner_margin(Margin::symmetric(26, 18))
-                        .show(ui, |ui| {
-                            let before = self.data.form().clone();
-                            let fixed_kind = self.settings.top_priority;
-                            form(
-                                ui,
-                                self.data.form_mut(),
-                                &self.errors,
-                                &mut self.focus,
-                                fixed_kind,
-                            );
-                            if *self.data.form() != before {
-                                self.dirty_since = Some(Instant::now());
-                                // Los avisos se revisan mientras se corrige, sin añadir otros nuevos.
-                                let now = now_ms();
-                                let times = Times {
-                                    now,
-                                    connected_at: now,
-                                    app_started_at: self.app_started_at,
-                                };
-                                let current = activity::build(self.data.form(), times)
-                                    .err()
-                                    .unwrap_or_default();
-                                self.errors.retain(|field, _| current.contains_key(field));
-                            }
-                        });
-                });
+                ScrollArea::vertical()
+                    .id_salt((self.page, self.section))
+                    .auto_shrink(false)
+                    .show(ui, |ui| {
+                        Frame::new()
+                            .inner_margin(Margin::symmetric(28, 20))
+                            .show(ui, |ui| {
+                                ui.set_max_width(ui.available_width().min(860.0));
+                                match self.page {
+                                    Page::Profile => self.editor(ui),
+                                    Page::Automatic => self.automatic_page(ui),
+                                    Page::Settings => self.settings_page(ui),
+                                }
+                            });
+                    });
             });
         self.dialogs(ui.ctx());
+        self.toast(ui.ctx());
         // El contador de la vista previa avanza cada segundo.
         ui.ctx().request_repaint_after(Duration::from_secs(1));
     }
 
-    fn profile_bar(&mut self, ui: &mut Ui) {
+    /// Perfil que se ve ahora en Discord.
+    fn in_use(&self, status: &Status) -> Option<&str> {
+        if !status.wanted() {
+            return None;
+        }
+        Some(
+            self.active_rule()
+                .map_or(self.base_name.as_str(), |(rule, _)| rule.profile.as_str()),
+        )
+    }
+
+    fn sidebar(&mut self, ui: &mut Ui, status: &Status) {
         ui.horizontal(|ui| {
-            if self.settings_open {
-                if ui.button("Volver").clicked() {
-                    self.settings_open = false;
-                }
-                ui.label(RichText::new("Ajustes").font(theme::bold(16.0)));
-                return;
+            ui.add_space(6.0);
+            if let Some(logo) = &self.logo {
+                ui.image((logo.id(), Vec2::splat(30.0)));
             }
-            let label = ui.label("Perfil");
-            let buttons = 390.0;
-            let mut selected = self.data.current.clone();
-            ComboBox::from_id_salt("perfil")
-                .width((ui.available_width() - buttons).max(120.0))
-                .selected_text(&selected)
-                .truncate()
-                .show_ui(ui, |ui| {
-                    for name in self.data.profiles.keys() {
-                        ui.selectable_value(&mut selected, name.clone(), name);
+            ui.label(RichText::new(install::NAME).font(theme::bold(16.0)));
+        });
+        ui.add_space(14.0);
+        ui.horizontal(|ui| {
+            ui.add_space(8.0);
+            ui.label(muted("Perfiles"));
+        });
+        ui.spacing_mut().item_spacing.y = 2.0;
+        let in_use = self.in_use(status).map(str::to_owned);
+        let mut selected = None;
+        // Debajo caben siempre las dos acciones, la navegación y la versión.
+        ScrollArea::vertical()
+            .id_salt("perfiles")
+            .max_height((ui.available_height() - 236.0).max(76.0))
+            .show(ui, |ui| {
+                for name in self.data.profiles.keys() {
+                    let mark = Mark::Moon(in_use.as_deref() == Some(name));
+                    let current = self.page == Page::Profile && *name == self.data.current;
+                    if nav(ui, &mark, name, current).clicked() {
+                        selected = Some(name.clone());
                     }
-                })
-                .response
-                .labelled_by(label.id);
-            if selected != self.data.current {
-                self.data.current = selected;
+                }
+            });
+        if let Some(name) = selected {
+            self.page = Page::Profile;
+            if name != self.data.current {
+                self.data.current = name;
                 self.profile_changed();
             }
-            if ui.button("Nuevo").clicked() {
-                self.open_dialog(Dialog::Create(String::new()));
-            }
-            if ui.button("Renombrar").clicked() {
-                self.open_dialog(Dialog::Rename(self.data.current.clone()));
-            }
-            if ui
-                .add_enabled(self.data.profiles.len() > 1, Button::new("Eliminar"))
-                .clicked()
-            {
-                self.open_dialog(Dialog::Remove);
-            }
-            if ui.button("Ajustes").clicked() {
-                self.settings_open = true;
+        }
+        ui.add_space(4.0);
+        if nav(ui, &Mark::Icon(icon::ADD), "Nuevo perfil", false).clicked() {
+            self.open_dialog(Dialog::create());
+        }
+        if nav(ui, &Mark::Icon(icon::IMPORT), "Importar", false).clicked() {
+            self.open_dialog(Dialog::import());
+        }
+        ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
+            self.version(ui);
+            ui.add_space(8.0);
+            for (page, sign, text) in [
+                (Page::Settings, icon::SETTINGS, "Ajustes"),
+                (Page::Automatic, icon::AUTOMATIC, "Automático"),
+            ] {
+                if nav(ui, &Mark::Icon(sign), text, self.page == page).clicked() {
+                    self.page = page;
+                }
             }
         });
     }
 
-    fn profile_changed(&mut self) {
-        self.errors.clear();
-        self.save();
-    }
-
-    fn open_dialog(&mut self, dialog: Dialog) {
-        self.dialog = Some(dialog);
-        self.dialog_opened = true;
-    }
-
-    fn dialogs(&mut self, ctx: &Context) {
-        let Some(mut dialog) = self.dialog.take() else {
-            return;
-        };
-        let just_opened = std::mem::take(&mut self.dialog_opened);
-        let mut accepted = false;
-        let mut cancelled = false;
-        let frame = Frame::new()
-            .fill(theme::PANEL)
-            .stroke(Stroke::new(1.0, theme::LINE))
-            .corner_radius(CornerRadius::same(10))
-            .inner_margin(Margin::same(20));
-        let response = Modal::new(Id::unique("dialogo"))
-            .frame(frame)
-            .show(ctx, |ui| {
-                ui.set_width(320.0);
-                let (title, action, renaming) = match &dialog {
-                    Dialog::Create(_) => {
-                        ("Nombre del perfil nuevo".to_owned(), "Crear perfil", false)
-                    }
-                    Dialog::Rename(_) => ("Nuevo nombre del perfil".to_owned(), "Renombrar", true),
-                    Dialog::Remove => (
-                        format!("¿Eliminar el perfil «{}»?", self.data.current),
-                        "Eliminar",
-                        false,
-                    ),
-                };
-                let title = ui.label(RichText::new(title).font(theme::bold(15.0)));
-                let mut valid = true;
-                match &mut dialog {
-                    Dialog::Create(name) | Dialog::Rename(name) => {
-                        let input = ui.add(edit(name)).labelled_by(title.id);
-                        if just_opened {
-                            input.request_focus();
-                        }
-                        let error = self.data.name_error(name.trim(), renaming);
-                        valid = error.is_none();
-                        if let (Some(error), false) = (error, name.is_empty()) {
-                            ui.label(RichText::new(error).small().color(theme::ERROR));
-                        }
-                        accepted = valid
-                            && input.lost_focus()
-                            && ui.input(|input| input.key_pressed(egui::Key::Enter));
-                    }
-                    Dialog::Remove => {
-                        ui.label(RichText::new("No se puede deshacer.").color(theme::MUTED));
-                    }
-                }
-                ui.add_space(8.0);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    accepted |= ui.add_enabled(valid, primary(action)).clicked();
-                    cancelled = ui.button("Cancelar").clicked();
-                });
-            });
-        if accepted {
-            match &dialog {
-                Dialog::Create(name) => self.data.create(name.trim()),
-                Dialog::Rename(name) => self.data.rename(name.trim()),
-                Dialog::Remove => self.data.remove_current(),
+    fn profile_header(&mut self, ui: &mut Ui) {
+        let row = vec2(ui.available_width(), 34.0);
+        ui.allocate_ui_with_layout(row, Layout::right_to_left(Align::Center), |ui| {
+            let several = self.data.profiles.len() > 1;
+            if icon_button(ui, several, icon::DELETE, "Eliminar perfil").clicked() {
+                self.open_dialog(Dialog::Remove);
             }
-            self.profile_changed();
-        } else if !cancelled && !response.should_close() {
-            self.dialog = Some(dialog);
+            if icon_button(ui, true, icon::RENAME, "Renombrar perfil").clicked() {
+                self.open_dialog(Dialog::Rename(self.data.current.clone()));
+            }
+            if icon_button(ui, true, icon::SHARE, "Compartir perfil").clicked() {
+                ui.ctx()
+                    .copy_text(share::code(&self.data.current, self.data.form()));
+                let notice = "Código copiado. Quien lo reciba lo pega en Importar. Incluye tu ID de aplicación.";
+                self.notice = Some((notice.into(), Instant::now()));
+            }
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                let name = RichText::new(&self.data.current).font(theme::bold(21.0));
+                ui.add(egui::Label::new(name).truncate());
+            });
+        });
+    }
+
+    fn tabs(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            for (section, text) in Section::ALL {
+                let problem = self
+                    .errors
+                    .keys()
+                    .any(|field| Section::of(*field) == section);
+                if tab(ui, text, self.section == section, problem).clicked() {
+                    self.section = section;
+                }
+            }
+        });
+    }
+
+    fn editor(&mut self, ui: &mut Ui) {
+        let before = self.data.form().clone();
+        let mut fields = Fields {
+            errors: &self.errors,
+            focus: &mut self.focus,
+            caret: &mut self.caret,
+            fixed_kind: self.settings.top_priority,
+        };
+        // Cada perfil tiene sus propios cursores e historial para deshacer.
+        ui.push_id(self.data.current.clone(), |ui| {
+            fields.show(ui, self.data.form_mut(), self.section);
+        });
+        if *self.data.form() != before {
+            self.dirty_since = Some(Instant::now());
+            // Los avisos se revisan mientras se corrige, sin añadir otros nuevos.
+            let current = self.check(self.data.form(), now_ms());
+            self.errors.retain(|field, _| current.contains_key(field));
         }
     }
 
-    fn side(&mut self, ui: &mut Ui, status: &Status) {
-        ui.heading("Vista previa");
-        ui.add_space(4.0);
-        self.card(ui, status);
-        ui.label(muted("Aproximada: Discord puede mostrarla algo distinta."));
-        ui.with_layout(Layout::bottom_up(Align::Min), |ui| self.version(ui));
+    /// Aviso breve que no mueve nada de sitio.
+    fn toast(&mut self, ctx: &Context) {
+        let Some((text, since)) = &self.notice else {
+            return;
+        };
+        if since.elapsed() > Duration::from_secs(8) {
+            self.notice = None;
+            return;
+        }
+        egui::Area::new(egui::Id::unique("aviso"))
+            .order(egui::Order::Foreground)
+            .interactable(false)
+            .anchor(egui::Align2::CENTER_BOTTOM, vec2(110.0, -84.0))
+            .show(ctx, |ui| {
+                Frame::new()
+                    .fill(theme::RAISED)
+                    .stroke(Stroke::new(1.0, theme::FAINT))
+                    .corner_radius(CornerRadius::same(10))
+                    .inner_margin(Margin::symmetric(16, 10))
+                    .show(ui, |ui| {
+                        ui.set_max_width(560.0);
+                        ui.label(text);
+                    });
+            });
+    }
+
+    fn profile_changed(&mut self) {
+        self.errors.clear();
+        self.caret = None;
+        self.save();
+    }
+
+    /// Explica qué se está enviando, bajo el estado de la conexión.
+    fn status_detail(&self, status: &Status) -> (String, bool) {
+        match &status.link {
+            Link::Off => ("Tu presencia no se está mostrando.".into(), false),
+            Link::Connecting => ("Buscando la app de Discord.".into(), false),
+            Link::Retrying => ("Reintento cada 10 segundos.".into(), false),
+            Link::On { .. } => {
+                if let Some(text) = self.active_notice() {
+                    return (text, true);
+                }
+                if self.base_name != self.data.current {
+                    let text = format!("Se muestra «{}», no el que estás viendo.", self.base_name);
+                    return (text, true);
+                }
+                let pending = self.base.as_ref() != Some(self.data.form());
+                let text = if pending {
+                    "Tienes cambios sin enviar."
+                } else {
+                    "Tu presencia está al día."
+                };
+                (text.into(), pending)
+            }
+        }
     }
 
     /// Estado y botones, siempre a la vista en la parte inferior.
     fn connection_bar(&mut self, ui: &mut Ui, status: &Status) {
-        let (color, text) = match &status.link {
-            Link::Off => (theme::MUTED, "Desconectado".to_owned()),
-            Link::Connecting => (theme::WAIT, "Conectando…".to_owned()),
-            Link::Retrying => (
-                theme::WAIT,
-                "Sin conexión. Reintento cada 10 segundos.".to_owned(),
-            ),
-            Link::On { user, .. } => (theme::OK, format!("Conectado como {user}")),
-        };
         let connected = matches!(status.link, Link::On { .. });
+        let text = match &status.link {
+            Link::Off => "Desconectado".to_owned(),
+            Link::Connecting => "Conectando…".to_owned(),
+            Link::Retrying => "Sin conexión con Discord".to_owned(),
+            Link::On { user, .. } => format!("Conectado como {user}"),
+        };
+        let (detail, pending) = self.status_detail(status);
+        // La luna crece mientras conecta y está llena al conectar.
+        let target = match status.link {
+            Link::Off => 0.0,
+            Link::Retrying => 0.18,
+            Link::Connecting => 0.5,
+            Link::On { .. } => 1.0,
+        };
+        let phase = ui
+            .ctx()
+            .animate_value_with_time(egui::Id::unique("fase"), target, 0.6);
         // Altura fija: si ocupara todo el espacio libre, el panel crecería sin parar.
-        let row = vec2(ui.available_width(), ui.spacing().interact_size.y);
+        let row = vec2(ui.available_width(), 40.0);
         ui.allocate_ui_with_layout(row, Layout::right_to_left(Align::Center), |ui| {
             // Se resalta la acción que toca en cada momento.
             let button = |text, main| {
@@ -455,7 +536,10 @@ impl App {
                 }
             };
             if ui
-                .add_enabled(connected, button("Actualizar presencia", connected))
+                .add_enabled(
+                    connected,
+                    button("Actualizar presencia", connected && pending),
+                )
                 .clicked()
             {
                 self.save();
@@ -476,9 +560,16 @@ impl App {
                 self.connect();
             }
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                let (dot, _) = ui.allocate_exact_size(Vec2::splat(9.0), Sense::hover());
-                ui.painter().circle_filled(dot.center(), 4.5, color);
-                ui.add(egui::Label::new(text).truncate());
+                let (space, _) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::hover());
+                moon(ui.painter(), space.center(), 11.0, phase, theme::PANEL);
+                ui.add_space(4.0);
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 1.0;
+                    ui.add_space(1.0);
+                    let text = RichText::new(text).font(theme::bold(14.0));
+                    ui.add(egui::Label::new(text).truncate());
+                    ui.add(egui::Label::new(muted(&detail)).truncate());
+                });
             });
         });
         let failures = [
@@ -495,53 +586,57 @@ impl App {
     fn settings_page(&mut self, ui: &mut Ui) {
         let before = self.settings.clone();
         let settings = &mut self.settings;
-        ui.heading("Prioridad");
-        option(
-            ui,
-            &mut settings.top_priority,
-            "Prioridad máxima sobre los juegos",
-            "Tu presencia se queda por encima de cualquier juego o launcher. Para conseguirlo, Discord la muestra como «Compitiendo».",
-        );
-        section(ui, "Ventana e inicio");
-        option(
-            ui,
-            &mut settings.close_to_tray,
-            "Al cerrar, seguir en la bandeja",
-            "Si lo desactivas, la X cierra la app del todo y tu presencia desaparece.",
-        );
-        option(
-            ui,
-            &mut settings.connect_on_open,
-            "Conectar al abrir la app",
-            "Activa el último perfil que usaste.",
-        );
-        ui.add_enabled_ui(self.installed, |ui| {
-            let help = if self.installed {
-                "Arranca en la bandeja y activa el último perfil que usaste."
-            } else {
-                "Disponible cuando la app está instalada."
-            };
-            if option(ui, &mut self.auto_start, "Iniciar con Windows", help) {
-                let _ = install::set_auto_start(self.auto_start);
-                self.auto_start = install::auto_start();
-            }
+        ui.label(RichText::new("Ajustes").font(theme::bold(21.0)));
+        ui.add_space(10.0);
+        section(ui, "Prioridad", |ui| {
+            option(
+                ui,
+                &mut settings.top_priority,
+                "Prioridad máxima sobre los juegos",
+                "Tu presencia se queda por encima de cualquier juego o launcher. Para conseguirlo, Discord la muestra como «Compitiendo».",
+            )
         });
-        section(ui, "Actualizaciones");
-        option(
-            ui,
-            &mut settings.auto_update,
-            "Instalar las actualizaciones automáticamente",
-            "Se instalan mientras la app está en la bandeja. Si lo desactivas, te avisará con un botón.",
-        );
+        section(ui, "Ventana e inicio", |ui| {
+            option(
+                ui,
+                &mut settings.close_to_tray,
+                "Al cerrar, seguir en la bandeja",
+                "Si lo desactivas, la X cierra la app del todo y tu presencia desaparece.",
+            );
+            option(
+                ui,
+                &mut settings.connect_on_open,
+                "Conectar al abrir la app",
+                "Activa el último perfil que usaste.",
+            );
+            ui.add_enabled_ui(self.installed, |ui| {
+                let help = if self.installed {
+                    "Arranca en la bandeja y activa el último perfil que usaste."
+                } else {
+                    "Disponible cuando la app está instalada."
+                };
+                if option(ui, &mut self.auto_start, "Iniciar con Windows", help) {
+                    let _ = install::set_auto_start(self.auto_start);
+                    self.auto_start = install::auto_start();
+                }
+            });
+        });
+        section(ui, "Actualizaciones", |ui| {
+            option(
+                ui,
+                &mut settings.auto_update,
+                "Instalar las actualizaciones automáticamente",
+                "Se instalan mientras la app está en la bandeja. Si lo desactivas, te avisará con un botón.",
+            )
+        });
 
         if self.settings != before {
             self.save_failed = self.settings.save(&self.folder).is_err();
             // El cambio de prioridad se nota al momento, sin enviar cambios a medio escribir.
             if self.settings.top_priority != before.top_priority
-                && let (Some(sent), Some(service)) = (&self.sent, &self.service)
-                && service.status().wanted()
+                && let Some(live) = &mut self.live
             {
-                service.update(self.settings.outgoing(sent));
+                live.next_at = Instant::now();
             }
         }
     }
@@ -549,153 +644,23 @@ impl App {
     fn version(&mut self, ui: &mut Ui) {
         match self.updater.state() {
             Update::None => {
-                ui.label(muted(&format!("Versión {}", install::VERSION)));
+                quiet(ui, &format!("Versión {}", install::VERSION));
             }
             Update::Downloading(version) => {
-                ui.label(muted(&format!("Descargando la versión {version}…")));
+                quiet(ui, &format!("Descargando la versión {version}…"));
             }
             Update::Ready { version, file } => {
                 let width = vec2(ui.available_width(), 36.0);
                 if ui
-                    .add_sized(width, Button::new("Reiniciar y actualizar"))
+                    .add_sized(width, primary("Reiniciar y actualizar"))
                     .clicked()
                 {
                     let _ = updater::first_attempt(&version);
                     self.apply_update(&file);
                 }
-                ui.label(muted(&format!("La versión {version} está lista.")));
+                quiet(ui, &format!("La versión {version} está lista."));
             }
         }
-    }
-
-    // ---------- Vista previa ----------
-
-    fn card(&mut self, ui: &mut Ui, status: &Status) {
-        let form = self.data.form().clone();
-        let (large, small) = (form.large_image.trim(), form.small_image.trim());
-        self.images.refresh(ui.ctx(), &[large, small]);
-        let kind = match self.settings.kind(&form) {
-            Kind::Playing => "Jugando",
-            Kind::Listening => "Escuchando",
-            Kind::Watching => "Viendo",
-            Kind::Competing => "Compitiendo",
-        };
-        Frame::new()
-            .fill(theme::CARD)
-            .corner_radius(CornerRadius::same(8))
-            .inner_margin(Margin::same(14))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.label(RichText::new(kind).font(theme::bold(12.5)));
-                ui.horizontal_top(|ui| {
-                    if !large.is_empty() || !small.is_empty() {
-                        let (area, _) = ui.allocate_exact_size(Vec2::splat(76.0), Sense::hover());
-                        let big = Rect::from_min_size(area.min, Vec2::splat(72.0));
-                        self.picture(ui, large, big, 8);
-                        if !small.is_empty() {
-                            let badge = Rect::from_min_max(area.max - Vec2::splat(26.0), area.max);
-                            ui.painter()
-                                .circle_filled(badge.center(), 16.0, theme::CARD);
-                            self.picture(ui, small, badge, 13);
-                        }
-                    }
-                    ui.vertical(|ui| {
-                        ui.spacing_mut().item_spacing.y = 2.0;
-                        let mut line = |text: RichText| ui.add(egui::Label::new(text).truncate());
-                        let name = if form.name.trim().is_empty() {
-                            "Nombre de tu app"
-                        } else {
-                            form.name.trim()
-                        };
-                        line(RichText::new(name).font(theme::bold(14.0)));
-                        let party = match (form.party_size.trim(), form.party_max.trim()) {
-                            ("" | "0", _) | (_, "" | "0") => String::new(),
-                            (size, max) => format!("({size} de {max})"),
-                        };
-                        let state = format!("{} {party}", form.state.trim());
-                        for text in [form.details.trim(), state.trim()] {
-                            if !text.is_empty() {
-                                line(RichText::new(text).size(13.0));
-                            }
-                        }
-                        if let Some(time) = self.time_text(&form, status) {
-                            line(RichText::new(time).size(13.0).color(theme::OK));
-                        }
-                    });
-                });
-                for label in [form.button1_label.trim(), form.button2_label.trim()] {
-                    if !label.is_empty() {
-                        Frame::new()
-                            .fill(theme::CARD_RAISED)
-                            .corner_radius(CornerRadius::same(6))
-                            .inner_margin(Margin::same(6))
-                            .show(ui, |ui| {
-                                ui.vertical_centered(|ui| {
-                                    ui.label(RichText::new(label).size(13.0))
-                                });
-                            });
-                    }
-                }
-            });
-    }
-
-    /// Dibuja la imagen si es un enlace; si es el nombre de un recurso, muestra el nombre.
-    fn picture(&mut self, ui: &mut Ui, value: &str, area: Rect, radius: u8) {
-        let radius = CornerRadius::same(radius);
-        let is_link = value.starts_with("https://") || value.starts_with("http://");
-        let text = if is_link {
-            match self.images.get(ui.ctx(), value) {
-                Preview::Ready(texture) => {
-                    egui::Image::new((texture.id(), area.size()))
-                        .corner_radius(radius)
-                        .paint_at(ui, area);
-                    return;
-                }
-                Preview::Failed => "No carga",
-                Preview::Waiting(_) | Preview::Loading => "…",
-            }
-        } else {
-            value
-        };
-        ui.painter().rect_filled(area, radius, theme::CARD_RAISED);
-        let mut inner = ui.new_child(
-            UiBuilder::new()
-                .max_rect(area.shrink(3.0))
-                .layout(Layout::centered_and_justified(egui::Direction::TopDown)),
-        );
-        inner.set_clip_rect(area.intersect(ui.clip_rect()));
-        inner.add(egui::Label::new(RichText::new(text).size(11.0)).truncate());
-    }
-
-    fn time_text(&self, form: &Form, status: &Status) -> Option<String> {
-        let now = now_ms();
-        if form.time_mode == TimeMode::Custom {
-            return match (
-                activity::parse_local(&form.time_start),
-                activity::parse_local(&form.time_end),
-            ) {
-                (_, Some(end)) => Some(format!("Quedan {}", clock(end - now))),
-                (Some(start), None) => Some(clock(now - start)),
-                (None, None) => None,
-            };
-        }
-        let connected_at = if let Link::On { since, .. } = status.link {
-            since
-        } else {
-            now
-        };
-        let start = match form.time_mode {
-            TimeMode::Update => status.updated_at.unwrap_or(now),
-            mode => activity::start_time(
-                mode,
-                Times {
-                    now,
-                    connected_at,
-                    app_started_at: self.app_started_at,
-                },
-            )?,
-        };
-        Some(clock(now - start))
     }
 }
 
@@ -719,306 +684,20 @@ fn clock(ms: i64) -> String {
     }
 }
 
-fn muted(text: &str) -> RichText {
-    RichText::new(text).small().color(theme::MUTED)
-}
-
-fn primary(text: &str) -> Button<'_> {
-    Button::new(
-        RichText::new(text)
-            .font(theme::bold(14.0))
-            .color(Color32::WHITE),
-    )
-    .fill(theme::ACCENT)
-}
-
-fn edit(text: &mut String) -> TextEdit<'_> {
-    TextEdit::singleline(text)
-        .desired_width(f32::INFINITY)
-        .margin(Margin::symmetric(10, 8))
-}
-
-// ---------- Formulario ----------
-
-struct Fields<'a> {
-    errors: &'a Errors,
-    focus: &'a mut Option<Field>,
-}
-
-impl Fields<'_> {
-    fn text(&mut self, ui: &mut Ui, label: &str, field: Field, value: &mut String) {
-        self.hinted(ui, label, field, value, "");
-    }
-
-    fn hinted(
-        &mut self,
-        ui: &mut Ui,
-        label: &str,
-        field: Field,
-        value: &mut String,
-        hint: &'static str,
-    ) {
-        let label = ui.label(muted(label));
-        let error = self.errors.get(&field);
-        let input = ui
-            .scope(|ui| {
-                if error.is_some() {
-                    let widgets = &mut ui.visuals_mut().widgets;
-                    widgets.inactive.bg_stroke.color = theme::ERROR;
-                    widgets.hovered.bg_stroke.color = theme::ERROR;
-                }
-                ui.add(edit(value).hint_text(muted(hint)))
-            })
-            .inner
-            .labelled_by(label.id);
-        if let Some(error) = error {
-            ui.label(RichText::new(error).small().color(theme::ERROR));
-        }
-        if *self.focus == Some(field) {
-            *self.focus = None;
-            input.request_focus();
-            input.scroll_to_me(Some(Align::Center));
-        }
-        ui.add_space(4.0);
-    }
-}
-
-fn select<T: PartialEq + Copy>(
-    ui: &mut Ui,
-    label: &str,
-    value: &mut T,
-    options: &[(T, &str)],
-) -> Response {
-    let label_response = ui.label(muted(label));
-    let text = options
-        .iter()
-        .find(|(option, _)| option == value)
-        .map_or("", |(_, text)| text);
-    let response = ComboBox::from_id_salt(label)
-        .width(ui.available_width())
-        .selected_text(text)
-        .show_ui(ui, |ui| {
-            for (option, text) in options {
-                ui.selectable_value(value, *option, *text);
-            }
-        })
-        .response
-        .labelled_by(label_response.id);
-    ui.add_space(4.0);
-    response
-}
-
-/// Casilla con una explicación debajo. Devuelve si ha cambiado.
-fn option(ui: &mut Ui, value: &mut bool, label: &str, help: &str) -> bool {
-    let changed = ui.checkbox(value, label).changed();
-    let indent = Margin {
-        left: 24,
-        ..Margin::ZERO
-    };
-    Frame::new()
-        .inner_margin(indent)
-        .show(ui, |ui| ui.add(egui::Label::new(muted(help)).wrap()));
-    ui.add_space(8.0);
-    changed
-}
-
-fn section(ui: &mut Ui, title: &str) {
-    ui.add_space(8.0);
-    ui.separator();
-    ui.add_space(8.0);
-    ui.heading(title);
-}
-
-fn form(ui: &mut Ui, f: &mut Form, errors: &Errors, focus: &mut Option<Field>, fixed_kind: bool) {
-    let mut fields = Fields { errors, focus };
-    ui.heading("Aplicación");
-    fields.text(ui, "ID de aplicación", Field::ClientId, &mut f.client_id);
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing.x = 0.0;
-        ui.label(muted("Es el «Application ID» de tu app en el "));
-        ui.hyperlink_to(
-            RichText::new("portal de Discord")
-                .small()
-                .color(ui.visuals().hyperlink_color),
-            PORTAL,
-        );
-        ui.label(muted("."));
+/// Texto pequeño alineado con las filas de la barra lateral.
+fn quiet(ui: &mut Ui, text: &str) {
+    ui.horizontal(|ui| {
+        ui.add_space(8.0);
+        ui.label(muted(text));
     });
+}
 
-    section(ui, "Actividad");
-    ui.columns(2, |c| {
-        // Con la prioridad máxima se enseña el tipo real, sin perder el elegido.
-        let mut competing = Kind::Competing;
-        c[0].add_enabled_ui(!fixed_kind, |ui| {
-            select(
-                ui,
-                "Tipo",
-                if fixed_kind {
-                    &mut competing
-                } else {
-                    &mut f.kind
-                },
-                &[
-                    (Kind::Playing, "Jugando"),
-                    (Kind::Listening, "Escuchando"),
-                    (Kind::Watching, "Viendo"),
-                    (Kind::Competing, "Compitiendo"),
-                ],
-            );
-        });
-        if fixed_kind {
-            c[0].label(muted(
-                "Fijado por la prioridad máxima. Se cambia en Ajustes.",
-            ));
-        }
-        select(
-            &mut c[1],
-            "Texto junto a tu nombre",
-            &mut f.display,
-            &[
-                (Display::Name, "Nombre"),
-                (Display::Details, "Detalles"),
-                (Display::State, "Estado"),
-            ],
-        );
-    });
-    fields.text(ui, "Nombre", Field::Name, &mut f.name);
-    ui.columns(2, |c| {
-        fields.text(&mut c[0], "Detalles", Field::Details, &mut f.details);
-        fields.text(
-            &mut c[1],
-            "Enlace de detalles",
-            Field::DetailsUrl,
-            &mut f.details_url,
-        );
-    });
-    ui.columns(2, |c| {
-        fields.text(&mut c[0], "Estado", Field::State, &mut f.state);
-        fields.text(
-            &mut c[1],
-            "Enlace de estado",
-            Field::StateUrl,
-            &mut f.state_url,
-        );
-    });
-    ui.columns(2, |c| {
-        fields.text(
-            &mut c[0],
-            "Personas en el grupo",
-            Field::PartySize,
-            &mut f.party_size,
-        );
-        fields.text(
-            &mut c[1],
-            "Máximo del grupo",
-            Field::PartyMax,
-            &mut f.party_max,
-        );
-    });
-
-    section(ui, "Tiempo");
-    select(
-        ui,
-        "Contar desde",
-        &mut f.time_mode,
-        &[
-            (TimeMode::Connection, "La última conexión"),
-            (TimeMode::Update, "La última actualización"),
-            (TimeMode::App, "Que abrí Moonly Presence"),
-            (TimeMode::Clock, "Medianoche (muestra tu hora local)"),
-            (TimeMode::Custom, "Fechas personalizadas"),
-            (TimeMode::None, "No mostrar tiempo"),
-        ],
-    );
-    if f.time_mode == TimeMode::Custom {
-        ui.columns(2, |c| {
-            fields.hinted(
-                &mut c[0],
-                "Inicio",
-                Field::TimeStart,
-                &mut f.time_start,
-                "2026-12-31 18:30",
-            );
-            fields.hinted(
-                &mut c[1],
-                "Final",
-                Field::TimeEnd,
-                &mut f.time_end,
-                "2026-12-31 20:00",
-            );
-        });
-    }
-
-    section(ui, "Imágenes");
-    ui.label(muted(
-        "Usa el enlace de una imagen o el nombre de un recurso subido a tu app de Discord.",
-    ));
-    ui.columns(2, |c| {
-        fields.text(
-            &mut c[0],
-            "Imagen grande",
-            Field::LargeImage,
-            &mut f.large_image,
-        );
-        fields.text(
-            &mut c[0],
-            "Texto de la grande",
-            Field::LargeText,
-            &mut f.large_text,
-        );
-        fields.text(
-            &mut c[0],
-            "Enlace de la grande",
-            Field::LargeUrl,
-            &mut f.large_url,
-        );
-        fields.text(
-            &mut c[1],
-            "Imagen pequeña",
-            Field::SmallImage,
-            &mut f.small_image,
-        );
-        fields.text(
-            &mut c[1],
-            "Texto de la pequeña",
-            Field::SmallText,
-            &mut f.small_text,
-        );
-        fields.text(
-            &mut c[1],
-            "Enlace de la pequeña",
-            Field::SmallUrl,
-            &mut f.small_url,
-        );
-    });
-
-    section(ui, "Botones");
-    ui.columns(2, |c| {
-        fields.text(
-            &mut c[0],
-            "Texto del primero",
-            Field::Button1Label,
-            &mut f.button1_label,
-        );
-        fields.text(
-            &mut c[0],
-            "Enlace del primero",
-            Field::Button1Url,
-            &mut f.button1_url,
-        );
-        fields.text(
-            &mut c[1],
-            "Texto del segundo",
-            Field::Button2Label,
-            &mut f.button2_label,
-        );
-        fields.text(
-            &mut c[1],
-            "Enlace del segundo",
-            Field::Button2Url,
-            &mut f.button2_url,
-        );
-    });
+fn logo(ctx: &Context) -> Option<TextureHandle> {
+    let logo = image::load_from_memory(include_bytes!("../assets/icon.png")).ok()?;
+    let logo = logo.resize(96, 96, image::imageops::FilterType::Lanczos3);
+    let size = [logo.width() as usize, logo.height() as usize];
+    let pixels = egui::ColorImage::from_rgba_unmultiplied(size, logo.to_rgba8().as_raw());
+    Some(ctx.load_texture("logo", pixels, egui::TextureOptions::LINEAR))
 }
 
 #[cfg(test)]
@@ -1114,10 +793,9 @@ mod tests {
         };
         assert_eq!(Settings::load(&folder), expected);
         h.get_by_label("Conectar");
-        h.get_by_label("Jugando");
-        h.get_by_label("Volver").click();
+        h.get_by_label("Principal").click();
         h.run_steps(4);
-        h.get_by_label("Perfil");
+        h.get_by_label("Jugando");
         drop(h);
         std::fs::remove_dir_all(folder).unwrap();
     }
@@ -1143,7 +821,7 @@ mod tests {
     fn creates_and_removes_a_profile() {
         let folder = temp("perfiles");
         let mut h = harness(folder.clone());
-        h.get_by_label("Nuevo").click();
+        h.get_by_label("Nuevo perfil").click();
         h.run_steps(4);
         h.event(egui::Event::Text("Juegos".into()));
         h.run_steps(3);
@@ -1151,12 +829,110 @@ mod tests {
         h.run_steps(4);
         assert_eq!(store::load(&folder).current, "Juegos");
 
-        h.get_by_label("Eliminar").click();
+        h.get_by_label("Eliminar perfil").click();
         h.run_steps(4);
         h.get_by_label("¿Eliminar el perfil «Juegos»?");
-        h.get_all_by_label("Eliminar").last().unwrap().click();
+        h.get_by_label("Eliminar").click();
         h.run_steps(4);
         assert_eq!(store::load(&folder).profiles.len(), 1);
+        drop(h);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn rules_follow_their_profile() {
+        let folder = temp("reglas");
+        let mut h = harness(folder.clone());
+        h.get_by_label("Automático").click();
+        h.run_steps(4);
+        h.get_by_label("Añadir regla").click();
+        h.run_steps(4);
+        h.get_by_label("Elige un programa.");
+        assert_eq!(Settings::load(&folder).rules[0].profile, "Principal");
+        h.state_mut().as_mut().unwrap().page = Page::Profile;
+        h.run_steps(4);
+        h.get_by_label("Renombrar perfil").click();
+        h.run_steps(4);
+        h.event(egui::Event::Text(" 2".into()));
+        h.run_steps(3);
+        h.get_by_label("Renombrar").click();
+        h.run_steps(4);
+        let name = store::load(&folder).current;
+        assert_ne!(name, "Principal");
+        assert_eq!(Settings::load(&folder).rules[0].profile, name);
+        drop(h);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn creates_a_profile_from_a_template() {
+        let folder = temp("plantilla");
+        let mut h = harness(folder.clone());
+        h.get_by_label("Nuevo perfil").click();
+        h.run_steps(4);
+        h.get_by_label("Escuchando música").click();
+        h.run_steps(4);
+        h.get_by_label("Crear perfil").click();
+        h.run_steps(4);
+        let data = store::load(&folder);
+        assert_eq!(data.current, "Escuchando música");
+        assert_eq!(data.form().details, "{canción}");
+        drop(h);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_code_is_shown_before_adding_it() {
+        let folder = temp("codigo");
+        let form = Form {
+            name: "Compartida".into(),
+            button1_url: "https://example.com/visible".into(),
+            ..Form::default()
+        };
+        let mut h = harness(folder.clone());
+        h.get_by_label("Importar").click();
+        h.run_steps(4);
+        h.event(egui::Event::Text(share::code("Principal", &form)));
+        h.run_steps(3);
+        h.get_by_label("Ver perfil").click();
+        h.run_steps(4);
+        h.get_by_label("https://example.com/visible");
+        assert_eq!(store::load(&folder).profiles.len(), 1);
+        h.get_by_label("Añadir perfil").click();
+        h.run_steps(4);
+        let data = store::load(&folder);
+        assert_eq!(data.current, "Principal 2");
+        assert_eq!(data.form().name, "Compartida");
+        drop(h);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn the_preview_leads_to_its_fields() {
+        let folder = temp("vista");
+        let mut h = harness(folder.clone());
+        h.get_by_label("Editar las imágenes").click();
+        h.run_steps(4);
+        h.get_by_label("Imagen grande");
+        drop(h);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn live_texts_are_inserted_at_the_cursor() {
+        let folder = temp("insertar");
+        let mut h = harness(folder.clone());
+        h.get_by_label("Textos").click();
+        h.run_steps(4);
+        // Sin haber escrito nada van a los detalles, y el cursor queda detrás.
+        h.get_by_label("{canción}").click();
+        h.run_steps(4);
+        h.event(egui::Event::Text(" ñ".into()));
+        h.run_steps(3);
+        h.get_by_label("{hora}").click();
+        h.run_steps(4);
+        let form = h.state().as_ref().unwrap().data.form().clone();
+        assert_eq!(form.details, "{canción} ñ{hora}");
         drop(h);
         std::fs::remove_dir_all(folder).unwrap();
     }

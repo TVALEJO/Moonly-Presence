@@ -14,6 +14,7 @@ pub enum Field {
     StateUrl,
     PartySize,
     PartyMax,
+    Phrases,
     TimeStart,
     TimeEnd,
     LargeImage,
@@ -34,6 +35,7 @@ pub type Errors = BTreeMap<Field, String>;
 #[derive(Clone, Copy, Debug)]
 pub struct Times {
     pub now: i64,
+    pub updated_at: i64,
     pub connected_at: i64,
     pub app_started_at: i64,
 }
@@ -72,7 +74,7 @@ pub fn start_of_day(now: i64) -> i64 {
 pub fn start_time(mode: TimeMode, times: Times) -> Option<i64> {
     match mode {
         TimeMode::Connection => Some(times.connected_at),
-        TimeMode::Update => Some(times.now),
+        TimeMode::Update => Some(times.updated_at),
         TimeMode::App => Some(times.app_started_at),
         TimeMode::Clock => Some(start_of_day(times.now)),
         TimeMode::Custom | TimeMode::None => None,
@@ -198,6 +200,17 @@ pub fn build(form: &Form, times: Times) -> Result<Value, Errors> {
         }
     }
 
+    let wrong = |line: &str| {
+        let line = line.trim();
+        !line.is_empty() && !(2..=128).contains(&line.encode_utf16().count())
+    };
+    if form.phrases.lines().any(wrong) {
+        b.error(
+            Field::Phrases,
+            "Cada frase necesita entre 2 y 128 caracteres.",
+        );
+    }
+
     if form.time_mode == TimeMode::Custom {
         let mut date = |field, text: &str| {
             let parsed = parse_local(text);
@@ -305,6 +318,7 @@ mod tests {
 
     const TIMES: Times = Times {
         now: 5000,
+        updated_at: 4000,
         connected_at: 3000,
         app_started_at: 1000,
     };
@@ -352,6 +366,7 @@ mod tests {
             state_url: "javascript:alert(1)".into(),
             party_size: "5".into(),
             party_max: "2".into(),
+            phrases: "bien\n\nx".into(),
             time_mode: TimeMode::Custom,
             small_text: "sin imagen".into(),
             button1_label: "Web".into(),
@@ -366,6 +381,7 @@ mod tests {
                 Field::Details,
                 Field::StateUrl,
                 Field::PartyMax,
+                Field::Phrases,
                 Field::TimeStart,
                 Field::SmallImage,
                 Field::Button1Url,
