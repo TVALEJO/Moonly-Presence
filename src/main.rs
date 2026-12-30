@@ -13,6 +13,7 @@ mod model;
 mod service;
 mod settings;
 mod share;
+mod sky;
 mod store;
 mod templates;
 mod theme;
@@ -67,7 +68,7 @@ fn main() -> eframe::Result {
         viewport: ViewportBuilder::default()
             .with_title(install::NAME)
             .with_inner_size([1100.0, 760.0])
-            .with_min_inner_size([940.0, 600.0])
+            .with_min_inner_size([940.0, 680.0])
             .with_active(!hidden)
             .with_icon(icon),
         centered: true,

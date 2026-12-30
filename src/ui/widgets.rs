@@ -1,9 +1,9 @@
 //! Piezas propias de la interfaz.
 use crate::theme;
 use eframe::egui::{
-    Align, Align2, Button, ComboBox, CornerRadius, Frame, Id, Layout, Margin, Painter, Pos2, Rect,
-    Response, RichText, Role, Sense, Shape, Stroke, StrokeKind, TextEdit, Ui, UiBuilder, Vec2,
-    WidgetInfo, pos2, vec2,
+    Align, Align2, Button, Color32, ComboBox, CornerRadius, Frame, Id, Layout, Margin, Painter,
+    Pos2, Rect, Response, RichText, Role, Sense, Shape, Stroke, StrokeKind, TextEdit, Ui,
+    UiBuilder, Vec2, WidgetInfo, pos2, vec2,
 };
 use std::f32::consts::PI;
 
@@ -19,6 +19,15 @@ pub(super) mod icon {
     pub const UP: &str = "\u{E74A}";
     pub const DOWN: &str = "\u{E74B}";
     pub const GAME: &str = "\u{E7FC}";
+    pub const TEXTS: &str = "\u{E8D2}";
+    pub const PHRASES: &str = "\u{E8F2}";
+    pub const IMAGES: &str = "\u{E8B9}";
+    pub const BUTTONS: &str = "\u{E71B}";
+    pub const TIME: &str = "\u{E823}";
+    pub const DISCORD: &str = "\u{E8D7}";
+    pub const PRIORITY: &str = "\u{E734}";
+    pub const WINDOW: &str = "\u{E737}";
+    pub const UPDATES: &str = "\u{E895}";
 }
 
 pub(super) fn muted(text: &str) -> RichText {
@@ -30,9 +39,9 @@ pub(super) fn primary(text: &str) -> Button<'_> {
     Button::new(
         RichText::new(text)
             .font(theme::bold(14.0))
-            .color(theme::ON_MOON),
+            .color(theme::ON_SUN),
     )
-    .fill(theme::MOON)
+    .fill(theme::SUN)
     .stroke(Stroke::NONE)
 }
 
@@ -77,101 +86,120 @@ pub(super) fn icon_button(ui: &mut Ui, enabled: bool, icon: &str, label: &str) -
     response.on_hover_text(label)
 }
 
-pub(super) enum Mark {
-    Icon(&'static str),
-    /// Luna llena si es el perfil que se está mostrando en Discord.
-    Moon(bool),
+/// Mini logo de una función: azulejo de color con su icono.
+pub(super) fn badge(painter: &Painter, center: Pos2, side: f32, sign: &str, color: Color32) {
+    let area = Rect::from_center_size(center, Vec2::splat(side));
+    painter.rect_filled(area, CornerRadius::same((side * 0.3) as u8), color);
+    painter.text(
+        center,
+        Align2::CENTER_CENTER,
+        sign,
+        theme::icons(side * 0.56),
+        Color32::WHITE,
+    );
 }
 
-/// Fila de la barra lateral.
-pub(super) fn nav(ui: &mut Ui, mark: &Mark, text: &str, selected: bool) -> Response {
-    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::click());
-    response.widget_info(|| WidgetInfo::selected(Role::Button, ui.is_enabled(), selected, text));
-    let fill = if selected {
-        theme::SELECTED
-    } else if response.hovered() {
-        theme::HOVER
-    } else {
-        theme::CLEAR
-    };
-    let painter = ui.painter();
-    painter.rect_filled(rect, CornerRadius::same(8), fill);
-    let color = if selected { theme::TEXT } else { theme::SOFT };
-    let center = pos2(rect.left() + 19.0, rect.center().y);
-    match mark {
-        Mark::Icon(icon) => {
-            painter.text(
-                center,
-                Align2::CENTER_CENTER,
-                icon,
-                theme::icons(15.0),
-                color,
-            );
-        }
-        Mark::Moon(true) => {
-            painter.circle_filled(center, 5.0, theme::MOON);
-        }
-        Mark::Moon(false) => {
-            painter.circle_stroke(center, 4.5, Stroke::new(1.5, theme::FAINT));
-        }
+/// Fondo y color de texto de algo que se puede elegir.
+fn choice(selected: bool, hovered: bool) -> (Color32, Color32) {
+    match (selected, hovered) {
+        (true, _) => (theme::SELECTED, theme::ON_SELECTED),
+        (_, true) => (theme::HOVER, theme::TEXT),
+        _ => (theme::INPUT, theme::SOFT),
     }
-    let font = if selected {
-        theme::bold(14.0)
+}
+
+/// Perfil: el punto es un sol si es el que se está mostrando en Discord.
+pub(super) fn chip(ui: &mut Ui, text: &str, selected: bool, live: bool) -> Response {
+    let font = theme::bold(13.5);
+    let short: String = text.chars().take(24).collect();
+    let short = if short == text { short } else { short + "…" };
+    let galley = ui.painter().layout_no_wrap(short, font, theme::TEXT);
+    let size = vec2(galley.size().x + 44.0, 36.0);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    response.widget_info(|| WidgetInfo::selected(Role::Button, ui.is_enabled(), selected, text));
+    let (fill, color) = choice(selected, response.hovered());
+    let painter = ui.painter();
+    painter.rect_filled(rect, CornerRadius::same(18), fill);
+    let dot = pos2(rect.left() + 18.0, rect.center().y);
+    if live {
+        painter.circle_filled(dot, 7.0, theme::SUN.gamma_multiply(0.35));
+        painter.circle_filled(dot, 4.5, if selected { theme::AMBER } else { theme::SUN });
     } else {
-        eframe::egui::FontId::proportional(14.0)
-    };
-    let area = Rect::from_min_max(
-        pos2(rect.left() + 36.0, rect.top()),
-        rect.max - vec2(10.0, 0.0),
-    );
-    truncated(ui, area, RichText::new(text).font(font).color(color));
-    focus_ring(ui, &response, 8);
+        painter.circle_stroke(dot, 4.0, Stroke::new(1.5, color.gamma_multiply(0.6)));
+    }
+    let top = rect.center().y - galley.size().y / 2.0;
+    painter.galley_with_override_text_color(pos2(rect.left() + 30.0, top), galley, color);
+    focus_ring(ui, &response, 18);
     response
 }
 
-/// Texto pintado, sin selección ni nombre propio: lo lleva el control que lo contiene.
-fn truncated(ui: &Ui, area: Rect, text: RichText) {
-    let galley = eframe::egui::WidgetText::from(text).into_galley(
-        ui,
-        Some(eframe::egui::TextWrapMode::Truncate),
-        area.width(),
-        eframe::egui::TextStyle::Body,
-    );
-    let top = area.center().y - galley.size().y / 2.0;
-    ui.painter()
-        .galley(pos2(area.left(), top), galley, theme::TEXT);
-}
-
-/// Pestaña con un punto si dentro hay algo que corregir.
-pub(super) fn tab(ui: &mut Ui, text: &str, selected: bool, problem: bool) -> Response {
-    let font = theme::bold(14.0);
-    let color = if selected { theme::TEXT } else { theme::MUTED };
-    let galley = ui.painter().layout_no_wrap(text.to_owned(), font, color);
-    let size = vec2(galley.size().x + 20.0, 38.0);
+/// Página de la app, sobre el cielo.
+pub(super) fn page(
+    ui: &mut Ui,
+    sign: &str,
+    color: Color32,
+    text: &str,
+    selected: bool,
+) -> Response {
+    let galley = ui
+        .painter()
+        .layout_no_wrap(text.to_owned(), theme::bold(13.5), theme::TEXT);
+    let size = vec2(galley.size().x + 52.0, 38.0);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
-    response.widget_info(|| WidgetInfo::selected(Role::Tab, ui.is_enabled(), selected, text));
-    let color = if response.hovered() {
-        theme::TEXT
-    } else {
-        color
+    response.widget_info(|| WidgetInfo::selected(Role::Button, ui.is_enabled(), selected, text));
+    let (fill, ink) = match choice(selected, response.hovered()) {
+        (theme::INPUT, ink) => (theme::PLATE, ink),
+        both => both,
     };
     let painter = ui.painter();
-    painter.galley_with_override_text_color(
-        pos2(rect.left() + 10.0, rect.center().y - galley.size().y / 2.0),
-        galley,
+    painter.rect_filled(rect, CornerRadius::same(12), fill);
+    badge(
+        painter,
+        pos2(rect.left() + 21.0, rect.center().y),
+        24.0,
+        sign,
         color,
     );
-    if selected {
-        let line = Rect::from_min_max(
-            pos2(rect.left() + 10.0, rect.bottom() - 2.0),
-            pos2(rect.right() - 10.0, rect.bottom()),
-        );
-        painter.rect_filled(line, CornerRadius::same(1), theme::MOON);
-    }
+    let top = rect.center().y - galley.size().y / 2.0;
+    painter.galley_with_override_text_color(pos2(rect.left() + 40.0, top), galley, ink);
+    focus_ring(ui, &response, 12);
+    response
+}
+
+/// Apartado del perfil: su azulejo encima del nombre y un punto si dentro hay algo que corregir.
+pub(super) fn tab(
+    ui: &mut Ui,
+    width: f32,
+    (sign, color): (&str, Color32),
+    text: &str,
+    selected: bool,
+    problem: bool,
+) -> Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(width, 66.0), Sense::click());
+    response.widget_info(|| WidgetInfo::selected(Role::Tab, ui.is_enabled(), selected, text));
+    let (fill, ink) = choice(selected, response.hovered());
+    let painter = ui.painter();
+    painter.rect_filled(rect, CornerRadius::same(12), fill);
+    badge(
+        painter,
+        pos2(rect.center().x, rect.top() + 24.0),
+        26.0,
+        sign,
+        color,
+    );
+    painter.text(
+        pos2(rect.center().x, rect.bottom() - 15.0),
+        Align2::CENTER_CENTER,
+        text,
+        theme::bold(12.5),
+        ink,
+    );
     if problem {
-        painter.circle_filled(rect.right_top() + vec2(-5.0, 11.0), 3.0, theme::ERROR);
+        let dot = rect.right_top() + vec2(-12.0, 12.0);
+        painter.circle_filled(dot, 6.0, theme::GLASS);
+        painter.circle_filled(dot, 4.0, theme::ERROR);
     }
-    focus_ring(ui, &response, 6);
+    focus_ring(ui, &response, 12);
     response
 }
 
@@ -185,7 +213,7 @@ pub(super) fn segmented<T: PartialEq + Copy>(
     ui.label(muted(label));
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 38.0), Sense::hover());
     ui.painter()
-        .rect_filled(rect, CornerRadius::same(8), theme::INPUT);
+        .rect_filled(rect, CornerRadius::same(10), theme::INPUT);
     let width = (rect.width() - 6.0) / options.len() as f32;
     for (index, (option, text)) in options.iter().enumerate() {
         let min = rect.min + vec2(3.0 + width * index as f32, 3.0);
@@ -198,10 +226,10 @@ pub(super) fn segmented<T: PartialEq + Copy>(
         });
         let painter = ui.painter();
         if selected {
-            painter.rect_filled(cell, CornerRadius::same(6), theme::RAISED);
+            painter.rect_filled(cell, CornerRadius::same(8), theme::SELECTED);
         }
         let (font, color) = if selected {
-            (theme::bold(13.0), theme::TEXT)
+            (theme::bold(13.0), theme::ON_SELECTED)
         } else if response.hovered() {
             (eframe::egui::FontId::proportional(13.0), theme::TEXT)
         } else {
@@ -300,9 +328,14 @@ pub(super) fn option(ui: &mut Ui, value: &mut bool, title: &str, help: &str) -> 
 }
 
 /// Grupo de interruptores con título.
-pub(super) fn section<R>(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
-    ui.label(RichText::new(title).font(theme::bold(14.0)));
-    ui.add_space(2.0);
+pub(super) fn section<R>(
+    ui: &mut Ui,
+    (sign, color): (&str, Color32),
+    title: &str,
+    add: impl FnOnce(&mut Ui) -> R,
+) -> R {
+    heading(ui, sign, color, title, 15.0);
+    ui.add_space(4.0);
     let result = group()
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -314,13 +347,24 @@ pub(super) fn section<R>(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui) -> 
     result
 }
 
+/// Título con su azulejo delante.
+pub(super) fn heading(ui: &mut Ui, sign: &str, color: Color32, title: &str, size: f32) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().interact_size.y = 0.0;
+        let side = size + 11.0;
+        let (area, _) = ui.allocate_exact_size(Vec2::splat(side), Sense::hover());
+        badge(ui.painter(), area.center(), side, sign, color);
+        ui.label(RichText::new(title).font(theme::bold(size)));
+    });
+}
+
 /// Opción grande con título y explicación.
 pub(super) fn tile(ui: &mut Ui, title: &str, help: &str, selected: bool) -> Response {
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 72.0), Sense::click());
     response
         .widget_info(|| WidgetInfo::selected(Role::RadioButton, ui.is_enabled(), selected, title));
     let (fill, line) = match (selected, response.hovered()) {
-        (true, _) => (theme::SELECTED, theme::ACCENT),
+        (true, _) => (theme::SELECTED, theme::SELECTED),
         (false, true) => (theme::HOVER, theme::FAINT),
         _ => (theme::INPUT, theme::LINE),
     };
@@ -331,6 +375,11 @@ pub(super) fn tile(ui: &mut Ui, title: &str, help: &str, selected: bool) -> Resp
         Stroke::new(1.0, line),
         StrokeKind::Inside,
     );
+    let (ink, soft) = if selected {
+        (theme::ON_SELECTED, theme::ON_SELECTED_SOFT)
+    } else {
+        (theme::TEXT, theme::MUTED)
+    };
     let inner = rect.shrink2(vec2(12.0, 9.0));
     let mut child = ui.new_child(
         UiBuilder::new()
@@ -338,20 +387,14 @@ pub(super) fn tile(ui: &mut Ui, title: &str, help: &str, selected: bool) -> Resp
             .layout(Layout::top_down(Align::Min)),
     );
     let painter = child.painter().with_clip_rect(rect);
-    painter.text(
-        inner.min,
-        Align2::LEFT_TOP,
-        title,
-        theme::bold(13.5),
-        theme::TEXT,
-    );
+    painter.text(inner.min, Align2::LEFT_TOP, title, theme::bold(13.5), ink);
     let help = painter.layout(
         help.to_owned(),
         eframe::egui::FontId::proportional(12.0),
-        theme::MUTED,
+        soft,
         inner.width(),
     );
-    painter.galley(inner.min + vec2(0.0, 19.0), help, theme::MUTED);
+    painter.galley(inner.min + vec2(0.0, 19.0), help, soft);
     child.advance_cursor_after_rect(inner);
     focus_ring(ui, &response, 8);
     response

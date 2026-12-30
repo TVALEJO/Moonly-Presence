@@ -104,7 +104,7 @@ impl App {
         let frame = Frame::new()
             .fill(theme::PANEL)
             .stroke(Stroke::new(1.0, theme::LINE))
-            .corner_radius(CornerRadius::same(14))
+            .corner_radius(CornerRadius::same(18))
             .inner_margin(Margin::same(24));
         let response = Modal::new(Id::unique("dialogo"))
             .frame(frame)
